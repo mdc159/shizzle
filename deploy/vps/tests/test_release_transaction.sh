@@ -44,6 +44,7 @@ cat > "$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$DOCKER_LOG"
+if [ "${1:-}" = inspect ]; then echo "$RUNNING_IMAGE"; exit 0; fi
 if [ "${1:-}" = pull ]; then
   [ "${DOCKER_FAIL:-}" != pull ] || exit 31
   exit 0
@@ -99,7 +100,7 @@ grep -Fx "SHIZZLE_API_IMAGE=$IMAGE" "$PROD/.env"
 grep -Fx new-compose "$PROD/compose.prod.yml"
 grep -Fx new-player "$PROD/player/index.html"
 grep -F 'alembic upgrade head' "$DOCKER_LOG"
-grep -F 'up -d --force-recreate --remove-orphans --no-deps api orchestrator caddy' "$DOCKER_LOG"
+grep -F 'up -d --force-recreate --no-deps api orchestrator caddy' "$DOCKER_LOG"
 
 ln -s / "$TMP/root-link"
 if SHIZZLE_PROD_DIR="$TMP/root-link" bash "$DEPLOY" "$IMAGE" "$TARGET" 2> "$TMP/root.err"; then
@@ -197,4 +198,101 @@ grep -Fx old-player "$PROD/player/index.html"
 test ! -e "$PROD/player.failed"
 test ! -L "$PROD/player.failed"
 
+BASE=cccccccccccccccccccccccccccccccccccccccc
+OLD_IMAGE="ghcr.io/mdc159/shizzle/api:sha-$BASE@sha256:$DIGEST"
+FINALIZE="$ROOT/deploy/vps/finalize-release.sh"
+selective_fixture() {
+  new_fixture "$1"
+  echo "SHIZZLE_API_IMAGE=$OLD_IMAGE" > "$PROD/.env"
+  echo "$BASE $OLD_IMAGE" > "$PROD/.deployed-sha"
+  export RUNNING_IMAGE=$OLD_IMAGE
+  inode=$(stat -c %i "$PROD/player")
+  echo stale > "$PROD/player/old.js"
+}
+
+activate() {
+  SHIZZLE_PROD_DIR="$PROD" SHIZZLE_DOCKER_BIN="$BIN/docker" \
+    DOCKER_FAIL="${DOCKER_FAIL:-}" bash "$DEPLOY" "$1" "$TARGET" "$2" "$BASE" 42-1
+}
+
+rollback() {
+  SHIZZLE_PROD_DIR="$PROD" SHIZZLE_DOCKER_BIN="$BIN/docker" \
+    bash "$RESTORE" "$TARGET" "${1:-42-1}"
+}
+
+finalize() {
+  SHIZZLE_PROD_DIR="$PROD" bash "$FINALIZE" "$TARGET" "${1:-42-1}"
+}
+
+for scope in player caddy player,caddy api api,player api,caddy api,player,caddy schema schema,player schema,caddy schema,player,caddy; do
+  selective_fixture "$scope"
+  image=reuse
+  if [[ $scope == api* || $scope == schema* ]]; then image=$IMAGE; fi
+  if [[ $scope != *player* ]]; then rm "$PROD/incoming/shizzle-player.tar.gz"; fi
+  if [[ $scope != *caddy* ]]; then rm "$PROD/incoming/"{compose.prod.yml,Caddyfile.prod}; fi
+  activate "$image" "$scope"
+  if [[ $scope == *player* ]]; then
+    grep -Fx new-player "$PROD/player/index.html"
+    test ! -e "$PROD/player/old.js"
+    test "$(stat -c %i "$PROD/player")" = "$inode"
+  else
+    grep -Fx old-player "$PROD/player/index.html"
+  fi
+  services=""
+  if [[ $image == reuse ]]; then
+    grep -Fx "SHIZZLE_API_IMAGE=$OLD_IMAGE" "$PROD/.env"
+  else
+    grep -Fx "SHIZZLE_API_IMAGE=$IMAGE" "$PROD/.env"
+    grep -Fx "pull $IMAGE" "$DOCKER_LOG"
+    services=" api orchestrator"
+  fi
+  if [[ $scope == *caddy* ]]; then
+    grep -Fx new-caddy "$PROD/Caddyfile"
+    services+=" caddy"
+  else
+    grep -Fx old-caddy "$PROD/Caddyfile"
+  fi
+  if rollback 42-2 || finalize 42-2; then echo 'wrong attempt accepted'; exit 1; fi
+  rollback
+  grep -Fx "$BASE $OLD_IMAGE" "$PROD/.deployed-sha"
+  grep -Fx "SHIZZLE_API_IMAGE=$OLD_IMAGE" "$PROD/.env"
+  grep -Fx old-player "$PROD/player/index.html"
+  grep -Fx stale "$PROD/player/old.js"
+  grep -Fx old-caddy "$PROD/Caddyfile"
+  grep -Fx old-compose "$PROD/compose.prod.yml"
+  if [[ $image == reuse ]] && grep -E '^(pull |.* (api|orchestrator)( |$))' "$DOCKER_LOG"; then exit 1; fi
+  if [[ $scope == schema* ]]; then
+    grep -F 'alembic upgrade head' "$DOCKER_LOG"
+    grep -F 'alembic downgrade 0004_worker_heartbeats' "$DOCKER_LOG"
+  elif grep -E 'alembic | stop ' "$DOCKER_LOG"; then exit 1
+  fi
+  if [[ -n $services ]]; then
+    test "$(grep -Fxc "compose -p shizzle -f compose.prod.yml up -d --force-recreate --no-deps$services" "$DOCKER_LOG")" = 2
+  elif grep -F ' up ' "$DOCKER_LOG"; then exit 1
+  fi
+done
+
+selective_fixture finalize
+activate reuse player
+finalize
+finalize
+grep -Fx "$TARGET $OLD_IMAGE" "$PROD/.deployed-sha"
+test ! -e "$PROD/.deploy-phase"
+if compgen -G "$PROD/.rollback-*" >/dev/null; then exit 1; fi
+
+selective_fixture invalid
+if activate reuse unknown || activate reuse api || activate "$IMAGE" caddy; then exit 1; fi
+RUNNING_IMAGE=$IMAGE
+if activate reuse player; then exit 1; fi
+RUNNING_IMAGE=$OLD_IMAGE
+echo "$TARGET $OLD_IMAGE" > "$PROD/.deployed-sha"
+if activate reuse player; then exit 1; fi
+test ! -e "$PROD/.rollback-release-target"
+
+selective_fixture failed-start
+if DOCKER_FAIL=up activate reuse caddy; then exit 1; fi
+if finalize; then echo 'premature finalization'; exit 1; fi
+rollback
+grep -Fx old-caddy "$PROD/Caddyfile"
+if grep -E 'alembic |^pull | api | orchestrator' "$DOCKER_LOG"; then exit 1; fi
 printf 'release transaction scenarios passed\n'

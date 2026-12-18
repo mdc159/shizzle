@@ -75,6 +75,8 @@ and RunPod endpoint failure injection are Bash tests, run in CI or a Linux
 checkout:
 
 ```bash
+# Requires Python 3, Git, rsync and the Compose CLI. No running daemon required.
+python3 deploy/vps/tests/test_plan_release.py
 bash deploy/vps/tests/test_release_transaction.sh
 bash deploy/runpod/tests/test_repoint.sh
 ```

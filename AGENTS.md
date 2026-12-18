@@ -29,11 +29,11 @@ tracks at https://shizzle.systems. Current state and next actions:
    finding ledger from all reviewer output, independently reviews the diff,
    and gates on required CI, independently validated findings, and a quiet
    window. It stops before merge.
-4. **Merging master deploys production.** Every master merge that touches
-   anything outside `docs/`, `evidence/`, `goals/`, `.agents/` or `*.md`
-   builds a digest-pinned api image and queues a transactional VPS deploy
-   behind a human-approved environment gate; docs-only merges skip the
-   deploy. Understand
+4. **Merging master can deploy production.** After CI, the workflow
+   compares master with the last successful production SHA. It builds only
+   the selected artifacts and requires environment approval before a VPS
+   change. An earlier failed release can leave work pending on a docs push.
+   Read
    [docs/AUTOMATION.md](docs/AUTOMATION.md) before touching
    `.github/workflows/` or `deploy/` — it documents the secrets, the
    failure modes, the rollback paths, and the traps already paid for.

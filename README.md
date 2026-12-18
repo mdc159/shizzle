@@ -188,8 +188,9 @@ fault-injection paths do not prove cloud publication.
 Run [Testing](docs/TESTING.md). Repository policy requires PRs, the `library`,
 `stemsplit`, `player`, and `postgres-contract` checks, and review convergence;
 CI also runs a `node` job for the agent, which is not yet a required check.
-A deployable master change queues production deployment behind an environment
-approval; changes classified as docs-only skip deployment. Worker nodes are
+The [selective release workflow](docs/AUTOMATION.md#3-deploy-procedure)
+queues production changes for approval and skips the VPS when no runtime
+changes remain since the last successful release. Worker nodes are
 not part of that deploy: each is updated on its own machine
 ([`node/README.md`](node/README.md)). Old evidence counts are not proof that
 the currently deployed build passes.

@@ -20,13 +20,13 @@ CloudFront rather than relayed through the VPS.
 
 ## Deployment and health
 
-Production deploys run from the environment-gated
-[deploy-vps workflow](../../.github/workflows/deploy-vps.yml), called after a
-deployable master push passes CI. Documentation-only merges skip deployment.
-It publishes a
-digest-pinned API image, ships the player, updates `SHIZZLE_API_IMAGE` in the box's
-`.env`, and checks the public application before succeeding. The host deploy
-path transfers release assets with `scp` and extracts them with `tar`.
+The [release workflow](../../.github/workflows/deploy-vps.yml) compares
+master with the last successful production release after CI. The
+[selection table](../../docs/AUTOMATION.md#3-deploy-procedure) lists the
+builds, migrations and services each path requires. Every production change
+requires environment approval. The host uses rsync to update the existing
+player mount and preserves the Caddy data volume. Selective releases check
+the last healthy SHA and digest-pinned backend identity in `.deployed-sha`.
 
 Use the production compose project name explicitly:
 
@@ -46,9 +46,9 @@ SHIZZLE_API_IMAGE=shizzle-api:local-build docker compose -p shizzle -f compose.p
 SHIZZLE_API_IMAGE=shizzle-api:local-build docker compose -p shizzle -f compose.prod.yml -f compose.build.yml up -d
 ```
 
-Rollback is transactional: the deploy records the prior files and Alembic
-revision, and a failed startup or health check downgrades the database before
-restoring the prior release. If downgrade fails, the prior files are restored
+A transaction records all prior files and the Alembic revision. A failed
+startup or health check restores the affected components. Only a release
+that starts a migration attempts a database downgrade. If downgrade fails, the prior files are restored
 but application services remain stopped so an old image is not started against
 an unknown schema state. If stopping the application fails, the prior files are
 still restored but database downgrade and service restart are skipped for
@@ -66,8 +66,11 @@ database revision, use the current image to downgrade explicitly to a revision
 known by that older image.
 Automated deployment fails closed while any `.rollback-*` or `.deploy-phase`
 transaction artifact remains. After investigating an interrupted transaction,
-restore it or explicitly remove all four artifacts before retrying; never let a
-new deployment overwrite an unclosed rollback snapshot.
+verify the run and attempt in `.rollback-transaction`, component list in
+`.rollback-scope`, target, phase, snapshot and prior revision. Preserve
+the incoming scripts for recovery. Resolve the transaction and verify health
+before clearing its artifacts. A new release must never overwrite an open
+snapshot.
 Automated deployment refuses an installation with no recorded prior API
 identity ("Refusing automated first deployment"); bootstrap the first
 production release explicitly by recording the identity of whatever image the
