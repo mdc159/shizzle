@@ -44,7 +44,14 @@ cat > "$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$DOCKER_LOG"
-if [ "${1:-}" = inspect ]; then echo "$RUNNING_IMAGE"; exit 0; fi
+if [ "${1:-}" = inspect ]; then
+  case "$4" in
+    shizzle-api) echo "$API_IMAGE" ;;
+    shizzle-orchestrator) echo "$ORCHESTRATOR_IMAGE" ;;
+    *) exit 1 ;;
+  esac
+  exit 0
+fi
 if [ "${1:-}" = pull ]; then
   [ "${DOCKER_FAIL:-}" != pull ] || exit 31
   exit 0
@@ -100,7 +107,7 @@ grep -Fx "SHIZZLE_API_IMAGE=$IMAGE" "$PROD/.env"
 grep -Fx new-compose "$PROD/compose.prod.yml"
 grep -Fx new-player "$PROD/player/index.html"
 grep -F 'alembic upgrade head' "$DOCKER_LOG"
-grep -F 'up -d --force-recreate --no-deps api orchestrator caddy' "$DOCKER_LOG"
+grep -F 'up -d --force-recreate --remove-orphans --no-deps api orchestrator caddy' "$DOCKER_LOG"
 
 ln -s / "$TMP/root-link"
 if SHIZZLE_PROD_DIR="$TMP/root-link" bash "$DEPLOY" "$IMAGE" "$TARGET" 2> "$TMP/root.err"; then
@@ -205,7 +212,7 @@ selective_fixture() {
   new_fixture "$1"
   echo "SHIZZLE_API_IMAGE=$OLD_IMAGE" > "$PROD/.env"
   echo "$BASE $OLD_IMAGE" > "$PROD/.deployed-sha"
-  export RUNNING_IMAGE=$OLD_IMAGE
+  export API_IMAGE=$OLD_IMAGE ORCHESTRATOR_IMAGE=$OLD_IMAGE
   inode=$(stat -c %i "$PROD/player")
   echo stale > "$PROD/player/old.js"
 }
@@ -280,11 +287,30 @@ grep -Fx "$TARGET $OLD_IMAGE" "$PROD/.deployed-sha"
 test ! -e "$PROD/.deploy-phase"
 if compgen -G "$PROD/.rollback-*" >/dev/null; then exit 1; fi
 
+selective_fixture bundles
+mkdir -p "$PROD/player/assets" "$PROD/incoming/dist/assets"
+echo first > "$PROD/player/assets/app-01234567.js"
+echo second > "$PROD/incoming/dist/assets/app-abcdefgh.js"
+tar -C "$PROD/incoming" -czf "$PROD/incoming/shizzle-player.tar.gz" dist
+activate reuse player
+finalize
+test -f "$PROD/player/assets/app-01234567.js"
+test -f "$PROD/player/assets/app-abcdefgh.js"
+mv "$PROD/incoming/dist/assets/app-abcdefgh.js" "$PROD/incoming/dist/assets/app-87654321.js"
+tar -C "$PROD/incoming" -czf "$PROD/incoming/shizzle-player.tar.gz" dist
+SHIZZLE_PROD_DIR="$PROD" SHIZZLE_DOCKER_BIN="$BIN/docker" \
+  bash "$DEPLOY" reuse "$BASE" player "$TARGET" 43-1
+test ! -e "$PROD/player/assets/app-01234567.js"
+test -f "$PROD/player/assets/app-abcdefgh.js"
+test -f "$PROD/player/assets/app-87654321.js"
+SHIZZLE_PROD_DIR="$PROD" SHIZZLE_DOCKER_BIN="$BIN/docker" bash "$RESTORE" "$BASE" 43-1
+test -f "$PROD/player/assets/app-01234567.js"
+test ! -e "$PROD/player/assets/app-87654321.js"
+
 selective_fixture invalid
 if activate reuse unknown || activate reuse api || activate "$IMAGE" caddy; then exit 1; fi
-RUNNING_IMAGE=$IMAGE
-if activate reuse player; then exit 1; fi
-RUNNING_IMAGE=$OLD_IMAGE
+if API_IMAGE=$IMAGE activate reuse player; then exit 1; fi
+if ORCHESTRATOR_IMAGE=$IMAGE activate reuse player; then exit 1; fi
 echo "$TARGET $OLD_IMAGE" > "$PROD/.deployed-sha"
 if activate reuse player; then exit 1; fi
 test ! -e "$PROD/.rollback-release-target"

@@ -14,6 +14,7 @@ if [[ -f .rollback-transaction ]]; then
   require_transaction "$target" "$attempt"
   [[ $(cat .deploy-phase) == awaiting-health ]] || exit 1
   printf '%s %s\n' "$target" "$image" > .deployed-sha.tmp
+  if [[ -f .rollback-next-assets ]]; then mv -f .rollback-next-assets .deployed-assets; fi
   mv -f .deployed-sha.tmp .deployed-sha
   rm -f .rollback-release.tar.gz .rollback-db-revision .rollback-scope
   rm -f .rollback-transaction

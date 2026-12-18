@@ -64,13 +64,32 @@ docker compose -p shizzle -f compose.prod.yml up -d --force-recreate --no-deps a
 Before selecting an older image whose migration set predates the current
 database revision, use the current image to downgrade explicitly to a revision
 known by that older image.
-Automated deployment fails closed while any `.rollback-*` or `.deploy-phase`
-transaction artifact remains. After investigating an interrupted transaction,
-verify the run and attempt in `.rollback-transaction`, component list in
-`.rollback-scope`, target, phase, snapshot and prior revision. Preserve
-the incoming scripts for recovery. Resolve the transaction and verify health
-before clearing its artifacts. A new release must never overwrite an open
-snapshot.
+### Interrupted releases
+
+The workflow refuses to overwrite any `.rollback-*` or `.deploy-phase`
+artifact. Preserve the incoming scripts and keep credentials out of logs.
+
+1. Match `.rollback-release-target` and `.rollback-transaction` to the
+   approved commit and GitHub run ID plus attempt. Verify `.rollback-scope`,
+   `.deploy-phase`, the snapshot and the prior revision before recovery.
+2. For a failed activation, run
+   `bash incoming/restore-release.sh "$target" "$attempt"` from the
+   production directory. If the stop or downgrade fails, resolve the
+   database state before restarting the application. Never clear the
+   snapshot while the schema or service state remains uncertain.
+3. For a successful activation at `awaiting-health`, verify the running
+   image, public page, player build, API health, heartbeat and media denial.
+   Run `bash incoming/finalize-release.sh "$target" "$attempt"` only after
+   these checks pass. Finalization updates `.deployed-sha` and the player
+   inventory in `.deployed-assets` when the release includes the player.
+4. After a verified restoration, retain the prior baseline. Archive the
+   private rollback snapshot securely and clear only that attempt’s
+   `.rollback-release.tar.gz`, `.rollback-release-target`, `.rollback-db-revision`,
+   `.rollback-scope`, `.rollback-transaction`, optional `.rollback-next-assets`
+   and `.deploy-phase` after checking the restored site and database.
+
+### First installation
+
 Automated deployment refuses an installation with no recorded prior API
 identity ("Refusing automated first deployment"); bootstrap the first
 production release explicitly by recording the identity of whatever image the

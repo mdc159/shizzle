@@ -37,7 +37,7 @@ required=(.env compose.prod.yml Caddyfile player)
 if $caddy; then required+=(incoming/compose.prod.yml incoming/Caddyfile.prod); fi
 if $player; then
   required+=(incoming/shizzle-player.tar.gz)
-  command -v rsync >/dev/null
+  command -v rsync >/dev/null || { echo "Player deployment requires rsync" >&2; exit 1; }
 fi
 for required_path in "${required[@]}"; do
   test -e "$required_path" || { echo "Missing $required_path" >&2; exit 1; }
@@ -110,6 +110,7 @@ fi
 if $player; then
   tar -xzf incoming/shizzle-player.tar.gz -C "$STAGE_DIR"
   test -s "$STAGE_DIR/dist/index.html"
+  retain_previous_assets "$STAGE_DIR/dist"
 fi
 # Resolve the image only from the staged file, including static releases.
 unset SHIZZLE_API_IMAGE SHIZZLE_API_TAG

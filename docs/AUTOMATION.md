@@ -94,7 +94,7 @@ unrecognized changes select a full release.
 
 | Change | Production action |
 | --- | --- |
-| Player assets or build inputs | Build the player and sync assets into the live directory. Switch the HTML entry point before pruning old assets. |
+| Player assets or build inputs | Build the player and sync assets into the live directory. Keep the previous player build’s hashed assets for open tabs. |
 | Caddyfile or changes confined to the Caddy service in the current Compose layout | Install both configuration files and recreate Caddy. |
 | Library code, dependencies or API image inputs | Build and verify a digest-pinned image and recreate API and orchestrator. |
 | Alembic configuration or migrations | Build the API image, run the migration and recreate API and orchestrator. |
@@ -107,7 +107,7 @@ and exercise the player even when production reuses its running files.
 
 Every release that changes production waits for the existing environment
 reviewer. The deploy job checks master again after approval and fails a stale
-run before accessing the server. A selective transaction requires the GitHub
+run before accessing the server. Admission rejects superseded commits even for documentation pushes because an earlier deployment can still have pending changes. A selective transaction requires the GitHub
 base SHA and current image digest to match the VPS record in `.deployed-sha`.
 Both running backend containers must also use that exact image. A mismatch
 stops activation. Inspect deployment history and the live installation before
@@ -115,7 +115,7 @@ recovery. Never edit the record to force a match.
 
 The release scripts snapshot all active files and the prior database revision.
 They record the target SHA, run ID, attempt number, component selection and
-phase. Services outside the selection keep their current containers. The VPS
+phase. Selective releases preserve other containers. Full releases also remove orphan containers in the production Compose project. The VPS
 requires Bash, Docker Compose and rsync. Finalization records the new SHA and
 image reference only after the public health checks pass.
 
