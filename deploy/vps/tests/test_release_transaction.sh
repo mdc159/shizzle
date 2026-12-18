@@ -12,6 +12,31 @@ grep -Fq 'shizzle.systems, www.shizzle.systems {' "$ROOT/deploy/vps/Caddyfile.pr
 grep -Fq 'protocols tls1.2 tls1.3' "$ROOT/deploy/vps/Caddyfile.prod"
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
+# Tailscale Serve owns the tailnet's 443. Check the effective mappings for
+# both the production default and an alternate host without loading a real
+# .env, pulling images, starting containers or contacting a Docker daemon.
+cp "$ROOT/deploy/vps/compose.prod.yml" "$TMP/compose.prod.yml"
+: > "$TMP/.env"
+check_bindings() {
+  local address=$1 expected=$2
+  SHIZZLE_PUBLIC_IP="$address" POSTGRES_PASSWORD=fixture SHIZZLE_API_IMAGE=test:fixture \
+    docker compose -p binding-test --env-file "$TMP/.env" -f "$TMP/compose.prod.yml" \
+      config --format json | python3 -c '
+import json
+import sys
+
+ports = json.load(sys.stdin)["services"]["caddy"]["ports"]
+actual = sorted((p.get("host_ip") or "", int(p["published"]), p["target"], p["protocol"])
+                for p in ports)
+ip = sys.argv[1]
+expected = [(ip, 80, 80, "tcp"), (ip, 443, 443, "tcp"), (ip, 443, 443, "udp")]
+if actual != expected:
+    sys.exit(f"Unexpected Caddy bindings: {actual!r}, expected {expected!r}")
+' "$expected"
+}
+check_bindings "" 72.60.173.171
+check_bindings 192.0.2.10 192.0.2.10
+
 BIN="$TMP/bin"
 mkdir -p "$BIN"
 
