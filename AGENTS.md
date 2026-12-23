@@ -29,11 +29,11 @@ tracks at https://shizzle.systems. Current state and next actions:
    finding ledger from all reviewer output, independently reviews the diff,
    and gates on required CI, independently validated findings, and a quiet
    window. It stops before merge.
-4. **Merging master deploys production.** Every master merge that touches
-   anything outside `docs/`, `evidence/`, `goals/`, `.agents/` or `*.md`
-   builds a digest-pinned api image and queues a transactional VPS deploy
-   behind a human-approved environment gate; docs-only merges skip the
-   deploy. Understand
+4. **Merging master can deploy production.** After CI, the workflow
+   compares master with the last successful production SHA. It builds only
+   the selected artifacts and requires environment approval before a VPS
+   change. An earlier failed release can leave work pending on a docs push.
+   Read
    [docs/AUTOMATION.md](docs/AUTOMATION.md) before touching
    `.github/workflows/` or `deploy/` — it documents the secrets, the
    failure modes, the rollback paths, and the traps already paid for.
@@ -42,13 +42,18 @@ tracks at https://shizzle.systems. Current state and next actions:
 
 - `library/` — FastAPI control plane, orchestrator, publisher, alembic
   migrations (the single schema writer).
-- `stemsplit/` — RunPod GPU worker producing the `lossless-stem-v1` package.
+- `stemsplit/` — lossless separation producing the `lossless-stem-v1`
+  package; run by the RunPod image and by worker nodes.
+- `node/` — worker-node agent (`shizzle-node`) for the owner's machines;
+  see `docs/WORKER-NODES.md`. Nodes update on their own machines, not
+  through the production deploy.
 - `player/` — browser UI (vite).
 - `deploy/vps/` — production compose, Caddyfile, transactional deploy and
   restore scripts plus their fault-injection tests.
 - `deploy/runpod/` — serverless endpoint assets.
 - `interfaces/` — the frozen interface specs between subsystems.
 - `docs/` — runbooks; start with HANDOFF.md, then AUTOMATION.md.
+  `docs/archive/` holds planning records, not current behavior.
 
 ## Cross-repo knowledge
 

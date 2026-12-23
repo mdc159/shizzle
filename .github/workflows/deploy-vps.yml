@@ -18,7 +18,14 @@ jobs:
   admit:
     name: Verify current master commit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: read
     outputs:
+      scope: ${{ steps.plan.outputs.scope }}
+      base: ${{ steps.plan.outputs.base }}
+      build_api: ${{ steps.plan.outputs.build_api }}
+      build_player: ${{ steps.plan.outputs.build_player }}
       target_sha: ${{ steps.verify.outputs.target_sha }}
     steps:
       - id: verify
@@ -39,8 +46,23 @@ jobs:
           }
           printf 'target_sha=%s\n' "$TARGET_SHA" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.verify.outputs.target_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare against the last successful production deployment
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ steps.verify.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          python3 deploy/vps/plan_release.py "$TARGET_SHA" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
   build-image:
     needs: admit
+    if: needs.admit.outputs.build_api == 'true'
     uses: ./.github/workflows/api-image.yml
     with:
       target_sha: ${{ needs.admit.outputs.target_sha }}
@@ -51,6 +73,12 @@ jobs:
   deploy:
     name: Deploy verified release
     needs: [admit, build-image]
+    # A deliberately skipped image build is valid only for a static release.
+    if: >-
+      !cancelled() && needs.admit.result == 'success' &&
+      needs.admit.outputs.scope != '' && needs.admit.outputs.scope != 'none' &&
+      ((needs.admit.outputs.build_api == 'true' && needs.build-image.result == 'success') ||
+       (needs.admit.outputs.build_api == 'false' && needs.build-image.result == 'skipped'))
     runs-on: ubuntu-latest
     environment:
       name: production
@@ -58,6 +86,10 @@ jobs:
     env:
       TARGET_SHA: ${{ needs.admit.outputs.target_sha }}
       IMAGE_REF: ${{ needs.build-image.outputs.image_ref }}
+      BASE_SHA: ${{ needs.admit.outputs.base }}
+      SCOPE: ${{ needs.admit.outputs.scope }}
+      TRANSACTION: ${{ github.run_id }}-${{ github.run_attempt }}
+      BUILD_PLAYER: ${{ needs.admit.outputs.build_player }}
     steps:
       - name: Reconfirm master after approval
         id: reconfirm
@@ -71,8 +103,9 @@ jobs:
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "::warning::Master advanced to $current while deployment awaited approval; skipping stale deployment for $TARGET_SHA"
-          echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+          echo "::error::Master advanced to $current while deployment awaited approval"
+          # A successful no-op would become a false production baseline.
+          exit 1
       - name: Preflight deployment secrets
         if: steps.reconfirm.outputs.should_deploy == 'true'
         env:
@@ -95,13 +128,13 @@ jobs:
           ref: ${{ needs.admit.outputs.target_sha }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: steps.reconfirm.outputs.should_deploy == 'true'
+        if: steps.reconfirm.outputs.should_deploy == 'true' && env.BUILD_PLAYER == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: player/package-lock.json
       - name: Build player
-        if: steps.reconfirm.outputs.should_deploy == 'true'
+        if: steps.reconfirm.outputs.should_deploy == 'true' && env.BUILD_PLAYER == 'true'
         working-directory: player
         run: npm ci && npm run build
       - name: Set up SSH
@@ -119,11 +152,18 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
         run: |
-          tar -C player -czf /tmp/shizzle-player.tar.gz dist
-          ssh root@"$VPS_HOST" 'rm -rf /opt/shizzle/prod/incoming && mkdir -p /opt/shizzle/prod/incoming'
-          scp /tmp/shizzle-player.tar.gz deploy/vps/compose.prod.yml deploy/vps/Caddyfile.prod \
-            deploy/vps/deploy-release.sh deploy/vps/restore-release.sh \
-            root@"$VPS_HOST":/opt/shizzle/prod/incoming/
+          set -euo pipefail
+          files=(deploy/vps/{deploy-release,restore-release,finalize-release,release-scope}.sh)
+          if [[ $BUILD_PLAYER == true ]]; then
+            tar -C player -czf /tmp/shizzle-player.tar.gz dist
+            files+=(/tmp/shizzle-player.tar.gz)
+          fi
+          if [[ $SCOPE == full || $SCOPE == *caddy* ]]; then
+            files+=(deploy/vps/compose.prod.yml deploy/vps/Caddyfile.prod)
+          fi
+          # Preserve recovery scripts as well as snapshots after an interruption.
+          ssh root@"$VPS_HOST" 'cd /opt/shizzle/prod && ! compgen -G ".rollback-*" >/dev/null && test ! -e .deploy-phase && rm -rf incoming && mkdir incoming'
+          scp "${files[@]}" root@"$VPS_HOST":/opt/shizzle/prod/incoming/
       - name: Deploy transaction
         if: steps.reconfirm.outputs.should_deploy == 'true'
         id: deploy
@@ -133,17 +173,18 @@ jobs:
           # Arguments intentionally expand on the runner.
           # shellcheck disable=SC2029
           ssh root@"$VPS_HOST" bash /opt/shizzle/prod/incoming/deploy-release.sh \
-            "$IMAGE_REF" "$TARGET_SHA"
+            "${IMAGE_REF:-reuse}" "$TARGET_SHA" "$SCOPE" "$BASE_SHA" "$TRANSACTION"
       - name: Check production health
         if: steps.reconfirm.outputs.should_deploy == 'true'
         id: health
         run: |
           set -o pipefail
           for attempt in {1..12}; do
-            if curl -fsS https://shizzle.systems/ >/dev/null \
-              && curl -fsS https://shizzle.systems/api/health \
+            if curl -fsS --max-time 15 https://shizzle.systems/ -o "$RUNNER_TEMP/live-index" \
+              && { [[ $BUILD_PLAYER != true ]] || cmp -s player/dist/index.html "$RUNNER_TEMP/live-index"; } \
+              && curl -fsS --max-time 15 https://shizzle.systems/api/health \
                 | jq -e '.status=="ok" and .db==true and .orchestratorAlive==true' >/dev/null \
-              && [ "$(curl -s -o /dev/null -w '%{http_code}' https://shizzle.systems/cdn/tracks/x)" = 403 ]; then
+              && [ "$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' https://shizzle.systems/cdn/tracks/x)" = 403 ]; then
               exit 0
             fi
             echo "Health check attempt $attempt failed; retrying in 10 seconds"
@@ -160,7 +201,7 @@ jobs:
           # no active release was mutated and there is nothing to restore.
           # TARGET_SHA intentionally expands on the runner.
           # shellcheck disable=SC2029
-          if ssh root@"$VPS_HOST" "test -f /opt/shizzle/prod/.rollback-release-target && test \"\$(cat /opt/shizzle/prod/.rollback-release-target)\" = '$TARGET_SHA'"; then
+          if ssh root@"$VPS_HOST" "test -f /opt/shizzle/prod/.rollback-release-target && test \"\$(cat /opt/shizzle/prod/.rollback-release-target)\" = '$TARGET_SHA' && grep -Fxq '$TRANSACTION' /opt/shizzle/prod/.rollback-transaction"; then
             echo "::warning::Restoring files, image identity, and database revision"
           else
             probe_status=$?
@@ -173,12 +214,12 @@ jobs:
           fi
           # TARGET_SHA intentionally expands on the runner.
           # shellcheck disable=SC2029
-          ssh root@"$VPS_HOST" bash /opt/shizzle/prod/incoming/restore-release.sh "$TARGET_SHA"
+          ssh root@"$VPS_HOST" bash /opt/shizzle/prod/incoming/restore-release.sh "$TARGET_SHA" "$TRANSACTION"
           for attempt in {1..12}; do
-            if curl -fsS https://shizzle.systems/ >/dev/null \
-              && curl -fsS https://shizzle.systems/api/health \
+            if curl -fsS --max-time 15 https://shizzle.systems/ >/dev/null \
+              && curl -fsS --max-time 15 https://shizzle.systems/api/health \
                 | jq -e '.status=="ok" and .db==true and .orchestratorAlive==true' >/dev/null \
-              && [ "$(curl -s -o /dev/null -w '%{http_code}' https://shizzle.systems/cdn/tracks/x)" = 403 ]; then
+              && [ "$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' https://shizzle.systems/cdn/tracks/x)" = 403 ]; then
               echo "Previous release restored and verified"
               exit 0
             fi
@@ -194,7 +235,8 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            if ssh root@"$VPS_HOST" 'cd /opt/shizzle/prod && rm -f .rollback-release.tar.gz .rollback-release-target .rollback-db-revision .deploy-phase'; then
+            # shellcheck disable=SC2029
+            if ssh root@"$VPS_HOST" bash /opt/shizzle/prod/incoming/finalize-release.sh "$TARGET_SHA" "$TRANSACTION"; then
               exit 0
             fi
             echo "::warning::Transaction finalization attempt $attempt failed"
@@ -203,7 +245,7 @@ jobs:
           echo "::error::Production is healthy, but transaction artifacts could not be removed; refusing a successful deployment result"
           exit 1
       - name: Retain three API images
-        if: steps.reconfirm.outputs.should_deploy == 'true' && success()
+        if: steps.reconfirm.outputs.should_deploy == 'true' && success() && needs.admit.outputs.build_api == 'true'
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
         run: |

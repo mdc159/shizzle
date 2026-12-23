@@ -28,20 +28,21 @@ local job directory.
 | Source / mode | Current behavior |
 | --- | --- |
 | Upload, `SHIZZLE_PIPELINE=cloud` | `pending → downloading → dispatched → verifying → publishing → ready`, subject to configuration and validation gates. |
-| URL submission | A worker node downloads one YouTube video and proves it with `sources/<track>/source.json` (A12); separation then follows the routing policy (docs/WORKER-NODES.md). With node routing `off`, or outside `SHIZZLE_PIPELINE=cloud`, the job fails `YTDLP_BLOCKED`. |
+| URL submission (one YouTube video), `cloud` | A worker node downloads it (`downloading`), then the same path as an upload. With no node online it waits up to 24 h, then fails `NO_NODE_AVAILABLE`; with `SHIZZLE_NODE_ROUTING=off` it fails `YTDLP_BLOCKED`. |
 | Local reference pipeline | Runs local FFmpeg/Demucs through verification; publication of its `local/` location is refused by invariant C7. It is not an end-to-end library startup path. |
 | Test pipeline | Deterministic fault-injection stages; requires `SHIZZLE_ALLOW_TEST_PIPELINE=1`, produces no playable media, and publication is refused. |
 
 Separation routing is `prefer` / `only` / `off` / `download_only` (max
 performance: nodes download, RunPod always separates) from
-`SHIZZLE_NODE_ROUTING`, and the owner can switch mode and the RunPod
+`SHIZZLE_NODE_ROUTING`. The owner can switch the mode and the RunPod
 concurrency limit at runtime from the administrator page (`/api/admin`,
-`runtime_settings` table) — the orchestrator re-reads the effective value at
+`runtime_settings` table); the orchestrator re-reads the effective value at
 each routing decision, and a missing runtime value falls back to the
 environment.
 
-Cloud ingestion needs working RunPod configuration and available worker
-capacity. The presence of implementation and passing unit tests does not
+Cloud ingestion needs an online worker node or a working RunPod
+configuration with available capacity; separation tries a node first
+([Worker nodes](../docs/WORKER-NODES.md)). The presence of implementation and passing unit tests does not
 prove a deployment has those prerequisites.
 
 ## Code map
@@ -54,8 +55,9 @@ prove a deployment has those prerequisites.
   activation, playback sessions/events, orchestrator heartbeats, and runtime
   settings overrides.
 - `src/shizzle_server/orchestrator/` — leases, stage transitions, retry/park
-  behavior, RunPod polling/reconciliation, node routing, cloud publication
-  integration, and runtime-setting resolution (`runtime.py`).
+  behavior, node assignment and routing (`nodes.py`), RunPod
+  polling/reconciliation, cloud publication integration, and runtime-setting
+  resolution (`runtime.py`).
 - `src/shizzle_server/publish/` — lossless intake, drop-box import, delivery policy, media/audio
   audits, immutable S3 promotion, and generation migration tooling.
 - `alembic/` — Postgres schema migrations. The current linear chain ends at
