@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMAGE_REF=${1:?usage: deploy-release.sh IMAGE_REF TARGET_SHA}
+source "$(dirname "$0")/release-scope.sh"
+IMAGE_REF=${1:?expected a pinned image or reuse}
+SCOPE=${3:-full}
+BASE_SHA=${4:-unknown}
+TRANSACTION=${5:-manual}
+[[ $TRANSACTION =~ ^(manual|[0-9]+-[0-9]+)$ ]] || exit 2
+parse_scope "$SCOPE"
 TARGET_SHA=${2:?usage: deploy-release.sh IMAGE_REF TARGET_SHA}
 PROD_DIR=${SHIZZLE_PROD_DIR:-/opt/shizzle/prod}
 DOCKER_BIN=${SHIZZLE_DOCKER_BIN:-docker}
@@ -14,24 +20,27 @@ esac
   echo "TARGET_SHA must be exactly 40 lowercase hexadecimal characters" >&2
   exit 2
 }
-[[ "$IMAGE_REF" =~ ^ghcr\.io/mdc159/shizzle/api:sha-${TARGET_SHA}@sha256:[0-9a-f]{64}$ ]] || {
+if $api && ! [[ "$IMAGE_REF" =~ ^ghcr\.io/mdc159/shizzle/api:sha-${TARGET_SHA}@sha256:[0-9a-f]{64}$ ]]; then
   echo "IMAGE_REF must pin the target SHA tag and a sha256 digest" >&2
   exit 2
-}
+fi
 
 cd "$PROD_DIR"
 umask 077
-for stale_artifact in .rollback-release.tar.gz .rollback-release-target .rollback-db-revision .deploy-phase; do
-  if [ -e "$stale_artifact" ] || [ -L "$stale_artifact" ]; then
+for stale_artifact in .rollback-* .deploy-phase; do
+  if [[ -e $stale_artifact || -L $stale_artifact ]]; then
     echo "Refusing deployment with stale transaction artifact: $stale_artifact" >&2
     exit 1
   fi
 done
-for required_path in .env compose.prod.yml Caddyfile player incoming/compose.prod.yml incoming/Caddyfile.prod incoming/shizzle-player.tar.gz; do
-  if [ ! -e "$required_path" ]; then
-    echo "Cannot deploy: missing $required_path" >&2
-    exit 1
-  fi
+required=(.env compose.prod.yml Caddyfile player)
+if $caddy; then required+=(incoming/compose.prod.yml incoming/Caddyfile.prod); fi
+if $player; then
+  required+=(incoming/shizzle-player.tar.gz)
+  command -v rsync >/dev/null || { echo "Player deployment requires rsync" >&2; exit 1; }
+fi
+for required_path in "${required[@]}"; do
+  test -e "$required_path" || { echo "Missing $required_path" >&2; exit 1; }
 done
 
 PREV_IMAGE=$(sed -n 's/^SHIZZLE_API_IMAGE=//p' .env | tail -n 1)
@@ -40,6 +49,22 @@ if [ -z "$PREV_IMAGE" ] && [ -z "$PREV_TAG" ]; then
   echo "Refusing automated first deployment: the active release has no recorded API identity" >&2
   exit 1
 fi
+
+if [[ $SCOPE != full ]]; then
+  # The GitHub comparison and the last healthy VPS release must agree.
+  [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && -f .deployed-sha &&
+     $(cat .deployed-sha) == "$BASE_SHA $PREV_IMAGE" ]] || {
+    echo "Production baseline mismatch. Reconcile the release before retrying." >&2
+    exit 1
+  }
+  [[ $PREV_IMAGE =~ ^ghcr\.io/mdc159/shizzle/api:sha-[0-9a-f]{40}@sha256:[0-9a-f]{64}$ ]] ||
+    { echo "Prior API reference must pin a digest" >&2; exit 1; }
+  for service in shizzle-api shizzle-orchestrator; do
+    [[ $("$DOCKER_BIN" inspect --format '{{.Config.Image}}' "$service") == "$PREV_IMAGE" ]] ||
+      { echo "Running $service disagrees with the release identity" >&2; exit 1; }
+  done
+fi
+if ! $api; then [[ $IMAGE_REF == reuse ]] || exit 2; fi
 
 PREV_DB_REV=$(
   # Variables expand inside the postgres container, not in this shell.
@@ -63,38 +88,51 @@ tar -czf "$ROLLBACK_ARCHIVE.tmp" -- .env compose.prod.yml Caddyfile player
 printf '%s\n' "$TARGET_SHA" > "$ROLLBACK_TARGET.tmp"
 printf '%s\n' "$PREV_DB_REV" > "$ROLLBACK_DB_REV.tmp"
 printf '%s\n' snapshot-ready > "$DEPLOY_PHASE.tmp"
+printf '%s\n' "$TRANSACTION" > .rollback-transaction
+printf '%s\n' "$SCOPE" > .rollback-scope
 mv -f "$ROLLBACK_ARCHIVE.tmp" "$ROLLBACK_ARCHIVE"
 mv -f "$ROLLBACK_DB_REV.tmp" "$ROLLBACK_DB_REV"
 mv -f "$ROLLBACK_TARGET.tmp" "$ROLLBACK_TARGET"
 mv -f "$DEPLOY_PHASE.tmp" "$DEPLOY_PHASE"
 
-"$DOCKER_BIN" pull "$IMAGE_REF"
-tar -xzf incoming/shizzle-player.tar.gz -C "$STAGE_DIR"
-test -d "$STAGE_DIR/dist"
 install -m 600 .env "$STAGE_DIR/.env"
-sed -i '/^SHIZZLE_API_TAG=/d; /^SHIZZLE_API_IMAGE=/d' "$STAGE_DIR/.env"
-printf 'SHIZZLE_API_IMAGE=%s\n' "$IMAGE_REF" >> "$STAGE_DIR/.env"
-install -m 644 incoming/compose.prod.yml "$STAGE_DIR/compose.prod.yml"
-install -m 644 incoming/Caddyfile.prod "$STAGE_DIR/Caddyfile"
-mv "$STAGE_DIR/dist" "$STAGE_DIR/player"
+if $api; then
+  "$DOCKER_BIN" pull "$IMAGE_REF"
+  sed -i '/^SHIZZLE_API_TAG=/d; /^SHIZZLE_API_IMAGE=/d' "$STAGE_DIR/.env"
+  printf 'SHIZZLE_API_IMAGE=%s\n' "$IMAGE_REF" >> "$STAGE_DIR/.env"
+fi
+if $caddy; then
+  install -m 644 incoming/compose.prod.yml "$STAGE_DIR/compose.prod.yml"
+  install -m 644 incoming/Caddyfile.prod "$STAGE_DIR/Caddyfile"
+else
+  cp compose.prod.yml "$STAGE_DIR/"
+fi
+if $player; then
+  tar -xzf incoming/shizzle-player.tar.gz -C "$STAGE_DIR"
+  test -s "$STAGE_DIR/dist/index.html"
+  retain_previous_assets "$STAGE_DIR/dist"
+fi
+# Resolve the image only from the staged file, including static releases.
+unset SHIZZLE_API_IMAGE SHIZZLE_API_TAG
+"$DOCKER_BIN" compose --env-file "$STAGE_DIR/.env" -p shizzle \
+  -f "$STAGE_DIR/compose.prod.yml" config -q
 
-SHIZZLE_API_IMAGE=$IMAGE_REF "$DOCKER_BIN" compose \
-  --env-file "$STAGE_DIR/.env" -p shizzle -f "$STAGE_DIR/compose.prod.yml" config -q
-printf '%s\n' files-activating > "$DEPLOY_PHASE.tmp"
-mv -f "$DEPLOY_PHASE.tmp" "$DEPLOY_PHASE"
-mv -f "$STAGE_DIR/.env" .env
-mv -f "$STAGE_DIR/compose.prod.yml" compose.prod.yml
-mv -f "$STAGE_DIR/Caddyfile" Caddyfile
-rm -rf -- player.next
-mv "$STAGE_DIR/player" player.next
-rm -rf -- player
-mv player.next player
-
-printf '%s\n' migration-started > "$DEPLOY_PHASE.tmp"
-mv -f "$DEPLOY_PHASE.tmp" "$DEPLOY_PHASE"
-"$DOCKER_BIN" compose -p shizzle -f compose.prod.yml run --rm --no-deps api alembic upgrade head
-printf '%s\n' services-starting > "$DEPLOY_PHASE.tmp"
-mv -f "$DEPLOY_PHASE.tmp" "$DEPLOY_PHASE"
-"$DOCKER_BIN" compose -p shizzle -f compose.prod.yml up -d \
-  --force-recreate --remove-orphans --no-deps api orchestrator caddy
-echo "Activated $IMAGE_REF from database revision $PREV_DB_REV"
+phase() {
+  printf '%s\n' "$1" > "$DEPLOY_PHASE.tmp"
+  mv -f "$DEPLOY_PHASE.tmp" "$DEPLOY_PHASE"
+}
+phase files-activating
+if $api; then mv -f "$STAGE_DIR/.env" .env; fi
+if $caddy; then
+  mv -f "$STAGE_DIR/compose.prod.yml" compose.prod.yml
+  mv -f "$STAGE_DIR/Caddyfile" Caddyfile
+fi
+if $player; then sync_player "$STAGE_DIR/dist"; fi
+if $migrate; then
+  phase migration-started
+  "$DOCKER_BIN" compose -p shizzle -f compose.prod.yml run --rm --no-deps api alembic upgrade head
+fi
+phase services-starting
+restart_selected
+phase awaiting-health
+echo "Activated $SCOPE at $TARGET_SHA from database revision $PREV_DB_REV"

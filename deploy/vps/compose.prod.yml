@@ -55,7 +55,7 @@ services:
       DATA_DIR: /app/data
       SHIZZLE_EMBEDDED_ORCHESTRATOR: "false"
       CLOUDFRONT_PRIVATE_KEY_PATH: /run/secrets/cloudfront_private_key.pem
-      # Admin routes (/api/admin/*) answer 404 unless the request carries
+      # Admin routes under /api/admin/ answer 404 unless the request carries
       # X-Shizzle-Admin with this exact value. Only the tailnet-only 18081
       # Caddy listener injects it; empty/unset keeps admin fail-closed.
       SHIZZLE_ADMIN_PROXY_SECRET: ${SHIZZLE_ADMIN_PROXY_SECRET:-}

@@ -17,15 +17,13 @@ flowchart TB
     REVIEW --> MERGE
     MERGE --> MASTER["Push to master"]
     MASTER --> PUSHCI["Same four CI checks"]
-    MASTER --> CLASSIFY{"deploy-gate:<br/>any non-documentation path?"}
-    CLASSIFY -->|"No"| SKIP["Skip API build and VPS deploy"]
-    CLASSIFY -->|"Yes, or unknown diff"| DEPLOY["deploy-production<br/>waits for four checks + gate"]
-    PUSHCI --> DEPLOY
-    DEPLOY --> ADMIT["deploy-vps: verify current master SHA"]
-    ADMIT --> IMAGE["api-image: build and push tag + digest"]
-    IMAGE --> APPROVAL["production environment gate<br/>configured in GitHub"]
-    APPROVAL --> RECHECK["Recheck master; build player; ship assets"]
-    RECHECK --> TX["Snapshot files + DB revision;<br/>pull, validate, migrate, start"]
+    PUSHCI --> PLAN{"Compare with last successful production SHA"}
+    PLAN -->|No runtime change| SKIP["Skip VPS deployment"]
+    PLAN -->|API or schema| IMAGE["Build and verify digest-pinned image"]
+    PLAN -->|Static only| APPROVAL["Production environment approval"]
+    IMAGE --> APPROVAL
+    APPROVAL --> RECHECK["Recheck master and stage selected assets"]
+    RECHECK --> TX["Snapshot files + DB revision<br/>Apply selected operations"]
     TX --> HEALTH{"Public root + health +<br/>unauthorized /cdn = 403"}
     HEALTH -->|"Pass"| FINAL["Finalize transaction; retain images"]
     HEALTH -->|"Fail"| ROLLBACK["Restore prior schema + files;<br/>verify restored health"]
@@ -41,7 +39,7 @@ The required check names are `library`, `stemsplit`, `player`, and
 repository's [convergence workflow](../.agents/skills/drive-pr-review-convergence/SKILL.md)
 separately determines review readiness and stops before merge.
 
-Only a deployable master push passing all four checks calls `deploy-vps.yml`.
+Every master push that passes all four checks calls `deploy-vps.yml` for planning.
 Documentation-only changes still run checks. `worker-image.yml` has its own
 path filter (`stemsplit/**` or its workflow file) and manual trigger; it neither
 waits for those checks nor updates an endpoint. `runpod-repoint.yml` is
@@ -109,39 +107,43 @@ transition, never from queue age (invariant B14).
 
 ## 3. Deploy procedure
 
-**On merge to master:**
+Each master push runs the four required checks. The release workflow
+verifies the current master SHA and compares it with the most recent successful
+production deployment. It examines up to 30 deployment records. The cumulative
+diff includes changes from expired approvals, failed runs and superseded pushes.
+An unavailable GitHub API stops planning. Missing or unrelated history and
+unrecognized changes select a full release.
 
-0. The `deploy-gate` job classifies the merge by diffing it against its
-   parent. If every changed file is documentation (`docs/`, `evidence/`,
-   `goals/`, `.agents/`, or any `*.md`), the deploy chain is skipped —
-   nothing a docs-only merge ships would differ, so building an image and
-   queuing a production approval is skipped. The gate
-   fails open: a missing parent or empty diff deploys.
-1. After all four jobs pass on a `master` push, `ci.yml` calls
-   `deploy-vps.yml`; pull-request and non-master runs cannot call it. The called
-   workflow rechecks the supplied SHA against current `master`. Job
-   `build-image` calls reusable `api-image.yml`, which builds and pushes the
-   SHA tag and exposes its registry digest.
-2. Job `deploy` pauses at the GitHub Environment `production` gate until
-   mdc159 approves. The workflow rechecks that `master` still names the same
-   reviewed SHA after approval; if `master` advanced while approval was pending,
-   the stale run exits cleanly without shipping. While a run waits at the gate
-   it still occupies the `ci-refs/heads/master` concurrency group (master runs
-   are never cancelled in progress), so GitHub holds at most one further run
-   pending behind it and replaces that pending run whenever a newer master
-   merge arrives. To ship the newest merge: cancel the run waiting at the gate
-   (`gh run cancel <id>`), let the pending run start, and approve that one; it
-   carries every earlier merge. Approving the older waiting run first spends an
-   approval on a deploy that will stale-skip.
-3. After approval, the deploy SSHes to the VPS (using the pinned host key),
-   records the prior files and database revision, sets
-   `SHIZZLE_API_IMAGE=<tag>@<digest>`, validates the staged Compose config,
-   runs `alembic upgrade head` explicitly from the new api image, and starts
-   the services. The box receives no source code.
+| Change | Production action |
+| --- | --- |
+| Player assets or build inputs | Build the player and sync assets into the live directory. Keep the previous player build’s hashed assets for open tabs. |
+| Caddyfile or changes confined to the Caddy service in the current Compose layout | Install both configuration files and recreate Caddy. |
+| Library code, dependencies or API image inputs | Build and verify a digest-pinned image and recreate API and orchestrator. |
+| Alembic configuration or migrations | Build the API image, run the migration and recreate API and orchestrator. |
+| Documentation, selected test paths, worker or node changes alone | Skip the VPS release. Worker automation stays separate. |
+| Deployment machinery, shared Compose settings or unknown paths | Build both artifacts, migrate and recreate all three application services. |
+
+Mixed changes combine the relevant operations. A schema change includes the
+API build. A full release initializes the VPS baseline. Test jobs still compile
+and exercise the player even when production reuses its running files.
+
+Every release that changes production waits for the existing environment
+reviewer. The deploy job checks master again after approval and fails a stale
+run before accessing the server. Admission rejects superseded commits even for documentation pushes because an earlier deployment can still have pending changes. A selective transaction requires the GitHub
+base SHA and current image digest to match the VPS record in `.deployed-sha`.
+Both running backend containers must also use that exact image. A mismatch
+stops activation. Inspect deployment history and the live installation before
+recovery. Never edit the record to force a match.
+
+The release scripts snapshot all active files and the prior database revision.
+They record the target SHA, run ID, attempt number, component selection and
+phase. Selective releases preserve other containers. Full releases also remove orphan containers in the production Compose project. The VPS
+requires Bash, Docker Compose and rsync. Finalization records the new SHA and
+image reference only after the public health checks pass.
 
 **Health checks after deploy** — the deploy-vps.yml `Check production health`
 step asserts, retrying up to 12 times at 10 s intervals until all pass: the
-public root request succeeds, `/api/health` passes a jq assertion
+public root request succeeds and matches the built HTML on player releases, `/api/health` passes a jq assertion
 (`status=="ok"`, `db==true`, `orchestratorAlive==true`), and `/cdn/tracks/x`
 returns exactly 403 (media requires auth). The broader manual verifications
 in `deploy/vps/README.md` (telemetry endpoint, CloudFront media Range
@@ -149,9 +151,10 @@ behavior) are NOT asserted by the workflow.
 
 **Rollback:**
 
-- Automatic: a deploy or health failure downgrades Alembic to the recorded
-  prior revision before restoring the complete prior file snapshot and image
-  identity. A real downgrade is mandatory under F1. If the downgrade itself
+- A deploy or health failure restores the selected files and services from
+  the snapshot for that attempt. Only a transaction that reaches migration
+  stops the backend for a downgrade to the recorded revision. Static releases
+  never run Alembic or restart the backend. A real downgrade is mandatory under F1. If the downgrade itself
   fails, rollback still restores the prior files but leaves API and
   orchestrator stopped and returns the original downgrade failure for manual
   recovery; it never starts an old image against an unknown schema state. A
@@ -469,8 +472,9 @@ contrast only when egregious).
 
 ## 6. Verification and remaining coverage limits
 
-The `library` CI job runs both shell failure-path suites with stubbed Docker,
-registry, and RunPod calls. The required `postgres-contract` job uses a real
+The `library` CI job tests planning with temporary Git histories, renders
+Compose bindings with the Docker CLI and runs the failure suites with stubbed
+runtime, registry and RunPod calls. The required `postgres-contract` job uses a real
 Postgres service, applies Alembic migrations, exercises concurrency/crash
 contracts, and downgrades the head migration by one revision before upgrading
 again. The `player` job builds, lints, and runs only the mocked browser specs
