@@ -7,7 +7,10 @@ pipeline.
 The code implements upload and YouTube-link submission, worker-node download
 and separation with RunPod as the separation fallback, S3 source transfer,
 lossless verification, browser derivation, immutable publication, playback,
-remote mixing, and the pipeline dashboard.
+remote mixing, the pipeline dashboard, and the administrator page (`/admin`:
+job tracing with evidence checks, separation-only node switches, safe
+failed-job retry/dismiss, soft Library and duplicate cleanup, runtime routing
+and RunPod-limit control through the Tailscale-only proxy).
 
 ## Production state (2026-11-05)
 
@@ -48,6 +51,9 @@ on runtime changes.
 - [Architecture](architecture.md): component and job/remote swim lanes.
 - [Worker nodes](WORKER-NODES.md): the nodes, routing, node API and
   credentials; install in [`node/README.md`](../node/README.md).
+- [Setup](SETUP.md#administrator-page-local-development): the administrator
+  page's access model (Tailscale proxy secret, `SHIZZLE_ADMIN_OPEN` for local
+  development only).
 - [Invariants](INVARIANTS.md): required contracts and guards.
 - [Testing](TESTING.md): automated, stem optimization, browser stress and listening procedures.
 - [Playback troubleshooting](playback-troubleshooting.md): diagnosis and evidence.

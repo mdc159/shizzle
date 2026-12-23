@@ -133,7 +133,13 @@ Three pages share the passcode gate: `/` plays and mixes tracks, `/remote`
 controls a playing browser, and `/dashboard` shows job stages, which machine
 holds each job, and which nodes are online. Routing is set by
 `SHIZZLE_NODE_ROUTING` on the VPS: `prefer` (production), `only` (never
-RunPod) or `off` (links fail `YTDLP_BLOCKED`, RunPod separates everything).
+RunPod), `download_only` (nodes download, RunPod separates everything at once)
+or `off` (links fail `YTDLP_BLOCKED`, RunPod separates everything).
+
+`/admin` is the owner's console: job tracing with discrepancy evidence, node
+separation switches, and runtime control of routing and the RunPod limit. Its
+API answers only through the Tailscale-only proxy and returns 404 everywhere
+else.
 
 ## Media contracts
 
