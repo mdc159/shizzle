@@ -112,7 +112,7 @@ services:
       - "${SHIZZLE_PUBLIC_IP:-72.60.173.171}:443:443"
       - "${SHIZZLE_PUBLIC_IP:-72.60.173.171}:443:443/udp" # HTTP/3
       # Tailnet-only admin listener (Caddyfile :18081); fronted on the host by
-      # `tailscale serve --https=8444`. Never publish beyond host loopback.
+      # `tailscale serve --https=8445`. Never publish beyond host loopback.
       - "127.0.0.1:18081:18081"
     environment:
       # Read by the Caddyfile's 18081 site ({$SHIZZLE_ADMIN_PROXY_SECRET:}).

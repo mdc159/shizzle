@@ -1,8 +1,9 @@
 # Shizzle worker-node agent
 
 The agent that makes the owner's machines worker nodes for
-<https://shizzle.systems>. Two run today: `mac-mini` (native, Apple `mps`)
-and `dell-9530` (a CUDA container in WSL). It is the node half of
+<https://shizzle.systems>. Three are set up: `mac-mini` (native, Apple
+`mps`), `dell-9530` (a CUDA container in WSL) and `omarchy` (native Linux,
+download only). It is the node half of
 [docs/WORKER-NODES.md](../docs/WORKER-NODES.md): it pulls assignments from the
 control plane over outbound HTTPS, downloads YouTube sources with yt-dlp, and
 runs the **production separation code from `../stemsplit` unchanged** (the
@@ -211,6 +212,59 @@ To test without production, run the image with `--entrypoint bash` and call
 The GPU has 8 GB and is shared with any other local GPU containers; keep
 them stopped while the node may be separating.
 
+## Install on Omarchy (Linux, download only)
+
+A download-only node needs no GPU, torch or container: Python 3.11 through
+`uv`, plus `ffmpeg`/`ffprobe` and `node` in `/usr/bin` (yt-dlp solves
+YouTube's JavaScript challenges with a JavaScript runtime). The checkout sits
+outside `~/Projects` so that clearing project folders does not remove it.
+
+```sh
+mkdir -p ~/.local/share/shizzle-node && cd ~/.local/share/shizzle-node
+git clone https://github.com/mdc159/shizzle.git shizzle
+uv sync --locked --directory shizzle/node --python 3.11 --no-default-groups
+```
+
+`~/.config/shizzle-node/env` (`chmod 600`) has the same keys as the Mac's,
+with `SHIZZLE_NODE_ID=omarchy`, `SHIZZLE_NODE_CAPABILITIES=download` and no
+`SHIZZLE_NODE_DEVICE`. The IAM user takes the download-only policy below.
+
+`~/.config/systemd/user/shizzle-node.service`:
+
+```ini
+[Unit]
+Description=Shizzle download node (YouTube sources for shizzle.systems)
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=%h/.config/shizzle-node/env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin PYTHONUNBUFFERED=1
+ExecStart=%h/.local/share/shizzle-node/shizzle/node/.venv/bin/shizzle-node
+Restart=always
+RestartSec=15
+# SIGTERM lets the current download finish.
+TimeoutStopSec=300
+Nice=5
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+loginctl enable-linger "$USER"      # keep running without a login session
+systemctl --user daemon-reload
+systemctl --user enable --now shizzle-node
+journalctl --user -u shizzle-node -n 20
+```
+
+Update; the restart waits for a running download:
+
+```sh
+cd ~/.local/share/shizzle-node && git -C shizzle pull --ff-only
+uv sync --locked --directory shizzle/node --python 3.11 --no-default-groups
+systemctl --user restart shizzle-node
+```
+
 ## Adding a node
 
 1. On the VPS, generate a token
@@ -233,10 +287,10 @@ On the VPS `.env`:
 
 ```sh
 SHIZZLE_NODE_ROUTING=prefer                     # prefer | only | off
-SHIZZLE_NODE_TOKENS=mac-mini=<token>,dell-9530=<token>
+SHIZZLE_NODE_TOKENS=mac-mini=<token>,dell-9530=<token>,omarchy=<token>
 ```
 
-Production sets both lines with tokens for `mac-mini` and `dell-9530`.
+Production sets both lines with tokens for `mac-mini`, `dell-9530` and `omarchy`.
 Both `api` and `orchestrator` read the same `.env`, so one edit and a
 recreate of both services; see "Adding a node" above.
 
@@ -265,6 +319,9 @@ The node needs only the source prefix and the separation attempt prefix:
   ]
 }
 ```
+
+A download-only node (`omarchy`) gets the same policy without the two
+`tracks/*/1/separation/attempts/*` entries.
 
 HEAD requests are authorized by `s3:GetObject` (there is no `s3:HeadObject`
 action). A GET or HEAD carries no `s3:prefix`, so under this

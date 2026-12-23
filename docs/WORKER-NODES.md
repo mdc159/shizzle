@@ -18,9 +18,12 @@ owner's decisions, is archived in
 |---|---|---|---|---|---|
 | `mac-mini` | Mac mini (M4 Pro), tailnet `cbass` | native Python, checkout `~/Projects/shizzle`, `uv run` | Apple `mps` | launchd `com.shizzle.node` | `/tmp/shizzle-node.log` |
 | `dell-9530` | Dell 9530 laptop (Windows 11, RTX 4070 8 GB) | Docker container `shizzle-node` in WSL Ubuntu-24.04, image built on the production worker image | CUDA | container `--restart unless-stopped`; Windows logon task "WSL keepalive (shizzle node, firecrawl)" holds WSL open | `docker logs shizzle-node` |
+| `omarchy` | Omarchy laptop (Arch Linux), tailnet `omarchy` | native Python without torch, checkout `~/.local/share/shizzle-node/shizzle` | none | systemd user service `shizzle-node` (lingering enabled) | `journalctl --user -u shizzle-node` |
 
-Both run master's `node/` and `stemsplit/lossless_handler.py`, the same
-separation code RunPod runs. Both advertise `download` and `separate` and
+`mac-mini` and `dell-9530` run master's `node/` and
+`stemsplit/lossless_handler.py`, the same separation code RunPod runs, and
+advertise `download` and `separate`. `omarchy` advertises `download` only, so
+the orchestrator never offers it a separation. Nodes
 take one assignment at a time. A node that is asleep or switched off is
 simply offline; jobs route around it.
 
@@ -66,6 +69,7 @@ flowchart LR
     subgraph Nodes["Worker nodes (outbound HTTPS only)"]
         MAC["mac-mini<br/>download + separate (mps)"]
         DELL["dell-9530<br/>download + separate (cuda)"]
+        OMA["omarchy<br/>download only"]
     end
     YT["YouTube"]
     subgraph AWS
@@ -77,10 +81,13 @@ flowchart LR
     ORC <--> DB
     MAC -.->|"heartbeat, long-poll, report"| API
     DELL -.->|"heartbeat, long-poll, report"| API
+    OMA -.->|"heartbeat, long-poll, report"| API
     YT -->|"yt-dlp"| MAC
     YT -->|"yt-dlp"| DELL
+    YT -->|"yt-dlp"| OMA
     MAC -->|"source.mp4 + source.json<br/>stems + handoff.json"| S3
     DELL -->|"same"| S3
+    OMA -->|"source.mp4 + source.json"| S3
     ORC -.->|"submit / poll / cancel<br/>only when no node"| RP
     RP --> S3
     ORC <--> S3
@@ -88,7 +95,7 @@ flowchart LR
 
 Design choices and why:
 
-- **Nodes pull; the VPS never connects to a node.** Both machines sit behind
+- **Nodes pull; the VPS never connects to a node.** The machines sit behind
   home NAT. Outbound HTTPS to the API needs no Tailscale, no port forwarding,
   and works when a machine wakes up late.
 - **Nodes authenticate with their own tokens, not the shared passcode.** The
@@ -106,7 +113,7 @@ Migration `0006_worker_nodes`:
 
 ```text
 nodes
-  id                 text pk           ("mac-mini", "dell-9530")
+  id                 text pk           ("mac-mini", "dell-9530", "omarchy")
   display_name       text
   (no token column: tokens live only in SHIZZLE_NODE_TOKENS on the VPS, E6)
   capabilities       jsonb             {"download": true, "separate": true,
@@ -234,7 +241,7 @@ missing runtime value falls back to the environment value.
 |---|---|---|
 | `SHIZZLE_NODE_ROUTING` | `prefer` | `prefer` (nodes first, RunPod fallback), `only` (never RunPod), `off` (URL jobs fail, RunPod separates), `download_only` (max performance: nodes download exactly as `prefer`, but separation always dispatches to RunPod at once, with no node wait; invariant G4) |
 | `RUNPOD_MAX_CONCURRENT` | none | Environment default for the cap on jobs holding a RunPod reservation or confirmed RunPod job; at or over the cap a fresh dispatch parks without spending an attempt (one `runpod_wait` event per outage) and dispatched work is never disturbed (G3). A value stored from the admin page overrides this; `0` pauses RunPod dispatch. |
-| `SHIZZLE_NODE_TOKENS` | empty | `mac-mini=<token>,dell-9530=<token>`; production sets both |
+| `SHIZZLE_NODE_TOKENS` | empty | `mac-mini=<token>,dell-9530=<token>,omarchy=<token>`; production sets all three |
 | `NODE_ONLINE_SECONDS` | 45 | heartbeat age that still counts as online |
 | `NODE_ACK_SECONDS` | 120 | an assignment not acknowledged in this window expires |
 | `NODE_STALL_SECONDS` | 300 | assignment heartbeat age that fails the attempt |
@@ -251,8 +258,9 @@ spends money only when no node answers within two minutes.
 - **Node token:** one per node, generated on the VPS, stored in the
   production `.env` (`SHIZZLE_NODE_TOKENS`) and in that node's env file.
   Nothing else holds it.
-- **AWS:** one IAM user per node, `shizzle-node-mac-mini` and
-  `shizzle-node-dell-9530`, each with the inline policy `shizzle-node-s3`
+- **AWS:** one IAM user per node. `shizzle-node-omarchy` has the narrower
+  download-only policy in [`node/README.md`](../node/README.md#iam-policy-for-a-node).
+  `shizzle-node-mac-mini` and `shizzle-node-dell-9530` each with the inline policy `shizzle-node-s3`
   below and one access key that lives only in that node's env file.
 
 ```json

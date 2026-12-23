@@ -137,7 +137,7 @@ must use the same image and shared data volume.
 
 A staging copy of the whole site runs beside production on the same VPS,
 reachable only from the tailnet (`https://shizzle.tailfedd3b.ts.net:8443`;
-an admin listener for production answers on `:8444`). It has its own `.env`
+an admin listener for production answers on `:8445`). It has its own `.env`
 template (`deploy/vps/.env.staging.example`), its own S3 bucket and CloudFront
 distribution (file-scoped signed URLs, no application change), real RunPod
 separation, and no worker nodes (`SHIZZLE_NODE_TOKENS` stays empty, so URL

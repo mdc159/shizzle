@@ -47,6 +47,7 @@ flowchart TB
     subgraph Nodes["Worker nodes · owner's machines · outbound HTTPS only"]
         MAC["mac-mini<br/>Mac mini · native · Apple GPU"]
         DELL["dell-9530<br/>Dell laptop · WSL container · RTX 4070"]
+        OMA["omarchy<br/>Omarchy laptop · native · download only"]
     end
 
     subgraph RunPod["RunPod serverless · separation fallback"]
@@ -69,10 +70,13 @@ flowchart TB
     ORC <--> DISK
     MAC -.->|"heartbeat, take work, report"| CADDY
     DELL -.->|"heartbeat, take work, report"| CADDY
+    OMA -.->|"heartbeat, take work, report"| CADDY
     YT -->|"yt-dlp"| MAC
     YT -->|"yt-dlp"| DELL
+    YT -->|"yt-dlp"| OMA
     MAC <-->|"source in, 6 WAV stems out"| S3
     DELL <-->|"source in, 6 WAV stems out"| S3
+    OMA -->|"source video"| S3
     ORC <-->|"sources, packages,<br/>published media"| S3
     ORC -.->|"submit and poll,<br/>only when no node is free"| RPAPI
     RPAPI <--> RPW

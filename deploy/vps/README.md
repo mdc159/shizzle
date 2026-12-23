@@ -167,9 +167,9 @@ listener published only on `127.0.0.1:18081`, which injects
 application change and is **not present in this revision**; do not assume the
 proxy secret alone enforces application authorization. When that gate lands,
 an empty secret must keep every admin route fail-closed. The host fronts it with
-`tailscale serve --bg --https=8444 http://127.0.0.1:18081`, so the admin URL
-is `https://shizzle.tailfedd3b.ts.net:8444` — tailnet only, real TLS.
-Undo with `tailscale serve --https=8444 off`.
+`tailscale serve --bg --https=8445 http://127.0.0.1:18081`, so the admin URL
+is `https://shizzle.tailfedd3b.ts.net:8445` — tailnet only, real TLS.
+Undo with `tailscale serve --https=8445 off`.
 
 One-time cleanup after the release that carries `persist_config off`: the
 production `caddy_config` volume may still hold `/config/caddy/autosave.json`
@@ -185,7 +185,7 @@ docker exec shizzle-staging-caddy sh -c 'ls -l /config/caddy/autosave.json 2>/de
 ```
 
 Note for integration review: cookies are host-scoped, not port-scoped, so a
-`Secure` cookie set on 8443 is also sent to 8444 on the same tailnet host.
+`Secure` cookie set on 8443 is also sent to 8445 on the same tailnet host.
 Both listeners are tailnet-only and the player authenticates primarily with
 an origin-scoped bearer token, but keep this in mind when adding new
 cookie-bearing routes on either port.
@@ -206,7 +206,7 @@ fronts it with `tailscale serve --bg --https=8443 http://127.0.0.1:18080`,
 so staging is `https://shizzle.tailfedd3b.ts.net:8443` — tailnet only, real
 TLS (auth cookies are Secure). Undo with `tailscale serve --https=8443 off`.
 Do not disturb the pre-existing `tailscale serve` on 443 (proxy to
-`127.0.0.1:3773`); the 8443/8444 ports were chosen to leave it alone.
+`127.0.0.1:3773`); the 8443/8445 ports were chosen to leave it alone.
 
 Staging deploys run from the manual
 [deploy-staging workflow](../../.github/workflows/deploy-staging.yml): pick a
@@ -245,7 +245,7 @@ Data isolation, in one paragraph each:
   variables the site runs but media will not play. The staging bucket's CORS
   configuration must allow `https://shizzle.tailfedd3b.ts.net:8443` because
   media elements use `crossOrigin="anonymous"`. Production's separate bucket
-  needs its own `:8444` admin origin; see step 7 below.
+  needs its own `:8445` admin origin; see step 7 below.
 - **Separation.** RunPod separation is real: the dispatch payload names the
   staging bucket (`job_input.bucket`), so the endpoint worker's IAM policy
   must allow read/write on it, or staging needs its own endpoint.
@@ -319,7 +319,7 @@ because it is scoped to the distribution ARN):
    ```
 7. Production admin playback uses production manifests and direct production
    CloudFront URLs, not the staging bucket. Add
-   `https://shizzle.tailfedd3b.ts.net:8444` to the **production bucket's**
+   `https://shizzle.tailfedd3b.ts.net:8445` to the **production bucket's**
    existing CORS `AllowedOrigins`, preserving its current origins, methods,
    headers and exposed headers. If the production distribution has a
    response-headers policy that overrides origin CORS, allow that origin
@@ -327,11 +327,11 @@ because it is scoped to the distribution ARN):
    signed media URL:
    ```sh
    curl -sS -D - -o /dev/null \
-     -H 'Origin: https://shizzle.tailfedd3b.ts.net:8444' \
+     -H 'Origin: https://shizzle.tailfedd3b.ts.net:8445' \
      -H 'Range: bytes=0-1023' '<production-signed-url>'
    ```
    Require `206` and `Access-Control-Allow-Origin:
-   https://shizzle.tailfedd3b.ts.net:8444`; a `206` without that header still
+   https://shizzle.tailfedd3b.ts.net:8445`; a `206` without that header still
    fails browser media playback. Do not record the signed query credentials.
 8. If staging will separate uploads, give the RunPod endpoint worker's IAM
    principal exactly the S3 access the worker code performs on the staging
@@ -415,12 +415,12 @@ PY
 # postgresql+asyncpg://shizzle:URL_ENCODED_PASSWORD@postgres:5432/shizzle
 install -m 600 /path/to/cf-staging-private-key.pem secrets/cloudfront_private_key.pem
 tailscale serve --bg --https=8443 http://127.0.0.1:18080
-tailscale serve --bg --https=8444 http://127.0.0.1:18081
+tailscale serve --bg --https=8445 http://127.0.0.1:18081
 ```
 
-Production's admin listener (`:8444`) exists only after a production release
+Production's admin listener (`:8445`) exists only after a production release
 carrying the new `compose.prod.yml` and `Caddyfile.prod` has been deployed
-through the normal approved workflow — until then `tailscale serve …8444`
+through the normal approved workflow — until then `tailscale serve …8445`
 fronts nothing on 18081. After such a release, also add
 `SHIZZLE_ADMIN_PROXY_SECRET` to `/opt/shizzle/prod/.env` and recreate the
 services:

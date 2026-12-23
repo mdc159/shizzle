@@ -81,8 +81,8 @@ shizzle.systems, www.shizzle.systems {
 
 # Tailnet-only administrator listener. Compose publishes this port ONLY as
 # 127.0.0.1:18081:18081; the host fronts it with
-#   tailscale serve --bg --https=8444 http://127.0.0.1:18081
-# giving https://shizzle.tailfedd3b.ts.net:8444 with real TLS, reachable only
+#   tailscale serve --bg --https=8445 http://127.0.0.1:18081
+# giving https://shizzle.tailfedd3b.ts.net:8445 with real TLS, reachable only
 # from the tailnet. Plain HTTP inside the container is fine because tailscale
 # terminates TLS. Same site as the public listener plus the injected admin
 # header, so /api/admin/* (which 404s publicly) and the /admin page work here.
@@ -103,7 +103,7 @@ shizzle.systems, www.shizzle.systems {
 	}
 
 	# Same-origin media proxy (parity with the public site: cookies set on the
-	# 8444 origin ride along if the /cdn fallback is ever used from here).
+	# 8445 origin ride along if the /cdn fallback is ever used from here).
 	handle_path /cdn/* {
 		reverse_proxy https://d2488k8kjndpsy.cloudfront.net {
 			header_up Host d2488k8kjndpsy.cloudfront.net

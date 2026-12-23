@@ -305,15 +305,15 @@ cookies are `Secure`. On the VPS host (once, manually):
 ```sh
 # Staging site: https://shizzle.tailfedd3b.ts.net:8443
 tailscale serve --bg --https=8443 http://127.0.0.1:18080
-# Admin listener for production (and its /admin page): https://shizzle.tailfedd3b.ts.net:8444
-tailscale serve --bg --https=8444 http://127.0.0.1:18081
+# Admin listener for production (and its /admin page): https://shizzle.tailfedd3b.ts.net:8445
+tailscale serve --bg --https=8445 http://127.0.0.1:18081
 ```
 
 To undo either fronting (staging maintenance, rollback to no-admin):
 
 ```sh
 tailscale serve --https=8443 off
-tailscale serve --https=8444 off
+tailscale serve --https=8445 off
 ```
 
 Both loopback ports are published by Compose with an explicit `127.0.0.1`
