@@ -51,14 +51,14 @@ on runtime changes.
 - [Architecture](architecture.md): component and job/remote swim lanes.
 - [Worker nodes](WORKER-NODES.md): the nodes, routing, node API and
   credentials; install in [`node/README.md`](../node/README.md).
+- [Setup](SETUP.md#administrator-page-local-development): the administrator
+  page's access model (Tailscale proxy secret, `SHIZZLE_ADMIN_OPEN` for local
+  development only).
 - [Invariants](INVARIANTS.md): required contracts and guards.
 - [Testing](TESTING.md): automated, stem optimization, browser stress and listening procedures.
 - [Playback troubleshooting](playback-troubleshooting.md): diagnosis and evidence.
 - [Contributing completed media](contributing-completed-media.md): the S3 drop-box
   for finished `shizzle-browser-v1` packages and its VPS ingest (issue #45).
-- [Setup](SETUP.md#administrator-page-local-development): the administrator
-  page's access model (Tailscale proxy secret, `SHIZZLE_ADMIN_OPEN` for local
-  development only).
 - [Lossless handoff](../interfaces/lossless-stem-v1/spec.md) and
   [browser delivery](../interfaces/shizzle-browser-v1/spec.md): format contracts.
 - [Archive](archive/): planning records kept for their reasoning, not
