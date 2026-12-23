@@ -366,6 +366,35 @@ test.describe('Admin page (/admin)', () => {
     expect(captured.nodePosts[0]).toContain('/api/admin/nodes/mac-mini/separation/disable');
   });
 
+  test('shows which RunPod limit is active and when node switches do nothing', async ({ page }) => {
+    const captured: Captured = { puts: [], nodePosts: [], statusQueries: [], s3Queries: [] };
+    routeAdminApi(page, captured);
+    let limit: number | null = null;
+    let mode = 'download_only';
+    await page.route('**/api/admin/settings', (route) =>
+      route.fulfill({
+        json: {
+          ...settingsPayload(),
+          nodeRouting: { value: mode, source: 'database', error: null },
+          runpodMaxConcurrent: { value: limit, source: 'database', error: null },
+        },
+      })
+    );
+    await page.goto('/admin');
+    const noLimit = page.getByRole('button', { name: 'No limit' });
+    const paused = page.getByRole('button', { name: 'Paused' });
+    await expect(noLimit).toHaveAttribute('aria-pressed', 'true');
+    await expect(paused).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByText('no effect in Max performance')).toBeVisible();
+
+    limit = 0;
+    mode = 'prefer';
+    await page.getByTitle('Refresh').click();
+    await expect(paused).toHaveAttribute('aria-pressed', 'true');
+    await expect(noLimit).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByText('Unchecked nodes still download')).toBeVisible();
+  });
+
   test('ignores a slower detail response after the selected job changes', async ({ page }) => {
     const captured: Captured = { puts: [], nodePosts: [], statusQueries: [], s3Queries: [] };
     routeAdminApi(page, captured);

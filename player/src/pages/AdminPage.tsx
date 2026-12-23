@@ -74,7 +74,7 @@ const ROUTING_MODES: { value: string; label: string; description: string }[] = [
   {
     value: 'off',
     label: 'Off',
-    description: "Today's behavior: URL jobs are refused, RunPod separates.",
+    description: 'No nodes: link jobs are refused and RunPod separates uploads.',
   },
   {
     value: 'download_only',
@@ -471,7 +471,7 @@ export const AdminPage: React.FC = () => {
               onSave={saveRouting}
             />
 
-            <NodesSection nodes={nodes} onChanged={() => void refresh()} />
+            <NodesSection nodes={nodes} effectiveRouting={effectiveRouting} onChanged={() => void refresh()} />
 
             <section aria-label="Jobs">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -892,6 +892,8 @@ const RoutingSection: React.FC<{
               size="sm"
               variant="outline"
               disabled={routingSaving}
+              aria-pressed={settings.runpodMaxConcurrent.value === null}
+              className={cn(settings.runpodMaxConcurrent.value === null && 'border-zinc-400 bg-zinc-800')}
               onClick={() => onSave({ runpodMaxConcurrent: null })}
             >
               No limit
@@ -900,6 +902,8 @@ const RoutingSection: React.FC<{
               size="sm"
               variant="outline"
               disabled={routingSaving}
+              aria-pressed={settings.runpodMaxConcurrent.value === 0}
+              className={cn(settings.runpodMaxConcurrent.value === 0 && 'border-zinc-400 bg-zinc-800')}
               onClick={() => {
                 setLimitDraft('0');
                 onSave({ runpodMaxConcurrent: 0 });
@@ -910,6 +914,8 @@ const RoutingSection: React.FC<{
           </div>
           <p className="mt-2 text-xs text-zinc-500">
             No limit stores an unlimited database override; it does not restore the environment default.
+            RunPod&apos;s own worker count is set at RunPod and is not shown here; at zero workers no
+            separation can run there.
           </p>
         </div>
         {routingSaving && <Loader2 className="h-4 w-4 animate-spin text-zinc-500" />}
@@ -921,7 +927,11 @@ const RoutingSection: React.FC<{
 
 // --- nodes ------------------------------------------------------------------------
 
-const NodesSection: React.FC<{ nodes: AdminNode[]; onChanged: () => void }> = ({ nodes, onChanged }) => {
+const NodesSection: React.FC<{
+  nodes: AdminNode[];
+  effectiveRouting: string | null;
+  onChanged: () => void;
+}> = ({ nodes, effectiveRouting, onChanged }) => {
   // Errors stay associated with the node that produced them: toggling another
   // node must neither clear nor overwrite this node's failure message.
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -1002,7 +1012,13 @@ const NodesSection: React.FC<{ nodes: AdminNode[]; onChanged: () => void }> = ({
         </div>
       )}
       <p className="mt-2 text-xs text-zinc-500">
-        Unchecked nodes still download; they just hand separation to another node or RunPod.
+        {effectiveRouting === 'download_only'
+          ? 'These switches have no effect in Max performance: every separation goes to RunPod.'
+          : effectiveRouting === 'off'
+            ? 'These switches have no effect while node routing is off.'
+            : effectiveRouting === 'only'
+              ? 'Unchecked nodes still download; separation waits for a checked node.'
+              : 'Unchecked nodes still download; they just hand separation to another node or RunPod.'}
       </p>
     </section>
   );
