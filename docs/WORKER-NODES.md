@@ -164,8 +164,11 @@ online and busy state for `/dashboard`.
 A node is **online** when `last_seen_at` is younger than
 `NODE_ONLINE_SECONDS` (45) and `disabled_at` is null. It is **available**
 for a kind when it is online, advertises that capability, and
-`busy_assignment_id` is null. Among several available nodes the one least
-recently updated is chosen, ties by name.
+`busy_assignment_id` is null. Separation additionally requires
+`separation_disabled_at` to be null; the admin "Separate stems on this node"
+switch changes only that field, so unchecked nodes remain download candidates.
+Among several available nodes the one least recently updated is chosen, ties
+by name.
 
 ### downloading stage
 
@@ -193,11 +196,16 @@ url job      -> SHIZZLE_NODE_ROUTING = off  -> fail YTDLP_BLOCKED
 ### dispatched stage
 
 ```text
-if job.executor startswith "node:"  -> poll that node assignment:
+if job.executor startswith "node:"
+   and its CONFIRMED dispatch key == <job hex>:<attempt>
+                                    -> poll that node separation assignment:
      handoff.json present under the attempt prefix -> verifying
+                                                      (the marker, not the report)
      assignment failed or heartbeat stale          -> fail attempt, redispatch
                                                       fresh key (B12)
      otherwise park
+   (a retained node: executor from an earlier URL download is not proof a
+    separation reservation is node-bound; it falls through to fresh routing)
 elif job.executor == "runpod"       -> RunPod branch
 else (no executor yet):
      SHIZZLE_NODE_ROUTING = off     -> RunPod dispatch, no node lookup
@@ -216,9 +224,16 @@ else (no executor yet):
 A node deletes its working files when each assignment ends, so a separation
 always reads the source back from S3, even on the node that downloaded it.
 
+The owner can also switch `node_routing` and the RunPod concurrency limit at
+runtime from the administrator page (`/api/admin/settings`, stored in the
+`runtime_settings` table): the orchestrator reads the effective value at each
+routing decision, so a change applies to the next job without a restart, and a
+missing runtime value falls back to the environment value.
+
 | Setting | Default | Meaning |
 |---|---|---|
-| `SHIZZLE_NODE_ROUTING` | `prefer` | `prefer` (nodes first, RunPod fallback), `only` (never RunPod), `off` (URL jobs fail, RunPod separates) |
+| `SHIZZLE_NODE_ROUTING` | `prefer` | `prefer` (nodes first, RunPod fallback), `only` (never RunPod), `off` (URL jobs fail, RunPod separates), `download_only` (max performance: nodes download exactly as `prefer`, but separation always dispatches to RunPod at once, with no node wait; invariant G4) |
+| `RUNPOD_MAX_CONCURRENT` | none | Environment default for the cap on jobs holding a RunPod reservation or confirmed RunPod job; at or over the cap a fresh dispatch parks without spending an attempt (one `runpod_wait` event per outage) and dispatched work is never disturbed (G3). A value stored from the admin page overrides this; `0` pauses RunPod dispatch. |
 | `SHIZZLE_NODE_TOKENS` | empty | `mac-mini=<token>,dell-9530=<token>`; production sets both |
 | `NODE_ONLINE_SECONDS` | 45 | heartbeat age that still counts as online |
 | `NODE_ACK_SECONDS` | 120 | an assignment not acknowledged in this window expires |
