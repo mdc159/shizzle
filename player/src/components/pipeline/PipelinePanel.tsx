@@ -31,7 +31,7 @@ const heartbeat = (value?: string | null) => {
 
 const title = (job: JobStatus) => job.title || job.message || job.jobId.slice(0, 8);
 
-/** "node:mac-mini" -> "mac-mini"; "runpod" stays; null/undefined -> null. */
+/** "node:<id>" -> "<id>"; "runpod" stays; null/undefined -> null. */
 const executorLabel = (executor?: string | null): string | null => {
   if (!executor) return null;
   return executor.startsWith('node:') ? executor.slice('node:'.length) : executor;

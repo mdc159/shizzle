@@ -1,9 +1,9 @@
 # Shizzle worker-node agent
 
 The agent that makes the owner's machines worker nodes for
-<https://shizzle.systems>. Three are set up: `mac-mini` (native, Apple
-`mps`), `dell-9530` (a CUDA container in WSL) and `omarchy` (native Linux,
-download only). It is the node half of
+<https://shizzle.systems>. Which nodes exist, which are online and what each
+one does are on the [administrator page](../README.md#the-administrator-page).
+It is the node half of
 [docs/WORKER-NODES.md](../docs/WORKER-NODES.md): it pulls assignments from the
 control plane over outbound HTTPS, downloads YouTube sources with yt-dlp, and
 runs the **production separation code from `../stemsplit` unchanged** (the
@@ -24,9 +24,9 @@ except the separation attempt prefix, and never under `imports/`.
 One assignment at a time per node. A crash mid-job leaves no completion
 marker; the orchestrator expires the assignment and redispatches.
 
-## Install on the Mac mini (native)
+## Install on macOS (native, Apple GPU)
 
-Requirements: Python 3.11 via `uv`, `ffmpeg`/`ffprobe` on PATH (already there),
+Requirements: Python 3.11 via `uv`, `ffmpeg`/`ffprobe` on PATH.
 Docker is **not** needed for the agent. Separation runs natively on the Apple
 GPU (`mps`); Docker Desktop cannot reach it.
 
@@ -45,9 +45,9 @@ committed file):
 
 ```sh
 SHIZZLE_API_BASE=https://shizzle.systems
-SHIZZLE_NODE_ID=mac-mini                 # must match an entry in SHIZZLE_NODE_TOKENS on the VPS
+SHIZZLE_NODE_ID=<node-id>                # must match an entry in SHIZZLE_NODE_TOKENS on the VPS
 SHIZZLE_NODE_TOKEN=<long random token>
-SHIZZLE_NODE_DISPLAY_NAME="Mac mini"
+SHIZZLE_NODE_DISPLAY_NAME="My Mac"
 SHIZZLE_NODE_DEVICE=mps                  # auto | mps | cuda | cpu
 SHIZZLE_NODE_CAPABILITIES=download,separate
 SHIZZLE_NODE_WORKDIR=$HOME/.shizzle-node
@@ -64,7 +64,8 @@ uv run --directory node shizzle-node
 ```
 
 You should see the node appear on `/dashboard` within one heartbeat (15 s).
-Then paste a YouTube link into the player's Add Source dialog.
+It also appears on the administrator page, where its work can be switched on
+or off.
 
 ### Keep it running (launchd)
 
@@ -76,9 +77,9 @@ path with your own.
 
 ```sh
 SHIZZLE_API_BASE=https://shizzle.systems
-SHIZZLE_NODE_ID=mac-mini
+SHIZZLE_NODE_ID=<node-id>
 SHIZZLE_NODE_TOKEN=<long random token>
-SHIZZLE_NODE_DISPLAY_NAME="Mac mini"
+SHIZZLE_NODE_DISPLAY_NAME="My Mac"
 SHIZZLE_NODE_DEVICE=mps
 AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
@@ -120,7 +121,7 @@ exec "$HOME/.local/bin/uv" run --directory "$HOME/Projects/shizzle/node" shizzle
 </dict></plist>
 ```
 
-### Updating the Mac
+### Updating
 
 Schedule this update for an idle node. `kickstart -k` terminates the running
 process; it does not wait for an active job to finish. Check the node's
@@ -132,15 +133,15 @@ uv sync --locked --directory node --python 3.11
 launchctl kickstart -k gui/$(id -u)/com.shizzle.node
 ```
 
-## Install on the Dell 9530 (Windows, RTX 4070): container in WSL
+## Install on Windows (NVIDIA GPU): container in WSL
 
-The Dell runs the agent as a Docker container inside WSL (Ubuntu-24.04, Docker
+The agent runs as a Docker container inside WSL (Ubuntu-24.04, Docker
 Engine, NVIDIA container toolkit; no Docker Desktop). The image is built
 locally on top of the production lossless worker image already on the
 machine, which brings CUDA torch 2.2.2, demucs 4.1.0 with the `htdemucs_6s`
 weights baked in, and ffmpeg. The build adds only the agent and yt-dlp, and
 copies in `node/` and `stemsplit/` from a checkout, so the container runs
-master's `lossless_handler.py`, the same file RunPod and the Mac run.
+master's `lossless_handler.py`, the same file every other separator runs.
 Nothing here goes through GitHub Actions or the production deploy.
 
 Layout in WSL, `~/shizzle-node/`:
@@ -182,14 +183,13 @@ docker stop -t 1800 shizzle-node >/dev/null 2>&1 || true   # lets a running job 
 docker rm shizzle-node >/dev/null 2>&1 || true
 docker run -d --name shizzle-node --restart unless-stopped --gpus all \
   --stop-timeout 1800 \
-  --env-file /mnt/c/Users/Mike/.config/shizzle-node/env \
+  --env-file /mnt/c/Users/<you>/.config/shizzle-node/env \
   shizzle-node:local
 ```
 
-The env file is `C:\Users\Mike\.config\shizzle-node\env` on the Windows side,
-in the same `KEY=value` form as the Mac's, with `SHIZZLE_NODE_ID=dell-9530`
-and `SHIZZLE_NODE_DEVICE=cuda`. Docker reads values literally, so write
-`SHIZZLE_NODE_DISPLAY_NAME=Dell 9530` without quotes.
+The env file is `C:\Users\<you>\.config\shizzle-node\env` on the Windows side,
+in the same `KEY=value` form as above, with `SHIZZLE_NODE_DEVICE=cuda`. Docker reads values literally, so write
+`SHIZZLE_NODE_DISPLAY_NAME=My laptop` without quotes.
 
 WSL stops when nothing holds it open, which would stop Docker and the node.
 A Windows Task Scheduler task, "WSL keepalive (shizzle node, firecrawl)",
@@ -206,13 +206,12 @@ wsl -d Ubuntu-24.04 -- docker ps --filter name=shizzle-node
 To test without production, run the image with `--entrypoint bash` and call
 `download_source(...)` from `shizzle_node.download`, then
 `python3 lossless_handler.py --local <source> <outdir>` in
-`/opt/shizzle-node/stemsplit`. On 2026-11-05 that took 4.7 s to download a
-5:03 track and 12.4 s to separate it on the RTX 4070.
+`/opt/shizzle-node/stemsplit`.
 
-The GPU has 8 GB and is shared with any other local GPU containers; keep
-them stopped while the node may be separating.
+Other containers using the same GPU can exhaust its memory during a
+separation; keep them stopped while the node may be separating.
 
-## Install on Omarchy (Linux, download only)
+## Install on Linux (download only)
 
 A download-only node needs no GPU, torch or container: Python 3.11 through
 `uv`, plus `ffmpeg`/`ffprobe` and `node` in `/usr/bin` (yt-dlp solves
@@ -225,8 +224,8 @@ git clone https://github.com/mdc159/shizzle.git shizzle
 uv sync --locked --directory shizzle/node --python 3.11 --no-default-groups
 ```
 
-`~/.config/shizzle-node/env` (`chmod 600`) has the same keys as the Mac's,
-with `SHIZZLE_NODE_ID=omarchy`, `SHIZZLE_NODE_CAPABILITIES=download` and no
+`~/.config/shizzle-node/env` (`chmod 600`) has the same keys as on macOS,
+with `SHIZZLE_NODE_CAPABILITIES=download` and no
 `SHIZZLE_NODE_DEVICE`. The IAM user takes the download-only policy below.
 
 `~/.config/systemd/user/shizzle-node.service`:
@@ -286,12 +285,11 @@ carriage return; a stray `\r` on the secret fails every request with
 On the VPS `.env`:
 
 ```sh
-SHIZZLE_NODE_ROUTING=prefer                     # prefer | only | off
-SHIZZLE_NODE_TOKENS=mac-mini=<token>,dell-9530=<token>,omarchy=<token>
+SHIZZLE_NODE_TOKENS=<node-id>=<token>,<node-id>=<token>
 ```
 
-Production sets both lines with tokens for `mac-mini`, `dell-9530` and `omarchy`.
-Both `api` and `orchestrator` read the same `.env`, so one edit and a
+Tokens are the only node setting there; what a node does is chosen on the
+administrator page. Both `api` and `orchestrator` read the same `.env`, so one edit and a
 recreate of both services; see "Adding a node" above.
 
 ### IAM policy for a node
@@ -320,7 +318,7 @@ The node needs only the source prefix and the separation attempt prefix:
 }
 ```
 
-A download-only node (`omarchy`) gets the same policy without the two
+A download-only node gets the same policy without the two
 `tracks/*/1/separation/attempts/*` entries.
 
 HEAD requests are authorized by `s3:GetObject` (there is no `s3:HeadObject`

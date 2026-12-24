@@ -12,7 +12,7 @@ Known deviations and bugs are tracked in [Review](REVIEW.md).
 | Durable state | `library/src/shizzle_server/db/` | Postgres jobs, stage/event ledger, leases, tracks, active-generation pointer, heartbeats, nodes and node assignments, runtime settings overrides |
 | Orchestrator | `library/src/shizzle_server/orchestrator/` | Claims work, transfers sources, assigns downloads and separations to worker nodes or RunPod under the runtime routing policy, reconciles dispatch receipts, verifies and publishes |
 | GPU separation | `stemsplit/lossless_handler.py`, `lossless_worker.py` | Downloads source from S3, extracts audio, separates with htdemucs_6s, writes lossless package and progress; run by a worker node or the RunPod image |
-| Worker nodes | `node/` (`shizzle-node`) on the Mac mini and the Dell 9530 | Poll the node API over HTTPS; download YouTube links with yt-dlp; run the separation above on their own GPU ([Worker nodes](WORKER-NODES.md)) |
+| Worker nodes | `node/` (`shizzle-node`) on the owner's machines | Poll the node API over HTTPS; download YouTube links with yt-dlp; run the separation above on their own GPU if they have one ([Worker nodes](WORKER-NODES.md)) |
 | Delivery policy | `library/src/shizzle_server/publish/` | Verifies lossless bytes, derives AAC/video, measures common attenuation, audits, stages and promotes |
 | Media storage | Private S3 | Sources, per-dispatch packages, staged and published generations |
 | Edge delivery | CloudFront | Signed access to published objects, Range support, CORS |

@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     runpod_api_key: str = ""
     runpod_endpoint_id: str = ""
     runpod_api_base: str = "https://api.runpod.ai/v2"
+    # Worker count (admin page). Staging shares production's endpoint, so it
+    # sets RUNPOD_MANAGE_WORKERS=false and only shows the number.
+    runpod_graphql_url: str = "https://api.runpod.io/graphql"
+    runpod_manage_workers: bool = True
     runpod_poll_seconds: float = 10.0
     runpod_queue_timeout_seconds: float = 900.0
     runpod_worker_stall_seconds: float = 300.0
@@ -88,7 +92,7 @@ class Settings(BaseSettings):
     #           as "prefer"), separation always goes to RunPod at once with no
     #           node wait. Runtime-settable from the admin page.
     shizzle_node_routing: str = "prefer"
-    # Per-node bearer tokens: "mac-mini=<token>,dell-9530=<token>". The node
+    # Per-node bearer tokens: "node-a=<token>,node-b=<token>". The node
     # row is created on first authenticated heartbeat; tokens live only here (E3).
     shizzle_node_tokens: str = ""
     # A node whose last heartbeat is older than this is not online.

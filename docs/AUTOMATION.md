@@ -284,16 +284,15 @@ replacement survived.
   separate normally when `RUNPOD_API_KEY`/`RUNPOD_ENDPOINT_ID` are set in the
   staging `.env`; with them unset the orchestrator still beats (valid
   parked-cloud state) and new jobs fail closed at dispatch.
-- `SHIZZLE_NODE_TOKENS` stays empty on staging, so no worker node can ever
-  authenticate against it (E6) and the Mac mini and Dell keep serving only
-  production. Consequence: **URL jobs cannot complete on staging** — with
-  routing `prefer` they wait `NODE_DOWNLOAD_WAIT_SECONDS` (default 86400 s)
-  and fail `NO_NODE_AVAILABLE`. Making them work takes a node agent pointed
-  at the staging origin (`SHIZZLE_API_BASE=https://shizzle.tailfedd3b.ts.net:8443`,
-  a node id/token configured in the staging `.env` only, AWS credentials for
-  the staging bucket, and a separate `SHIZZLE_NODE_WORKDIR` if the same
-  machine must keep serving production with a second agent instance) — see
-  [docs/WORKER-NODES.md](WORKER-NODES.md).
+- Nodes serve staging only if an agent is pointed at the staging origin
+  (`SHIZZLE_API_BASE=https://shizzle.tailfedd3b.ts.net:8443`) with a token
+  configured in the staging `.env` only (E6), AWS credentials for the staging
+  bucket, and its own `SHIZZLE_NODE_WORKDIR` if the same machine also serves
+  production. Never reuse a production token. With no such node online, URL
+  jobs wait and fail `NO_NODE_AVAILABLE`.
+- Staging shares production's RunPod endpoint, so staging's administrator page
+  shows the RunPod workers but cannot change them
+  (`RUNPOD_MANAGE_WORKERS=false`, G12).
 
 ## 3c. Tailscale-only listeners
 

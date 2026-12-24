@@ -782,8 +782,8 @@ first (B16), never duplicated on RunPod.
 ### G5 — separation-unchecked nodes still download
 
 **Invariant:** A node with `separation_disabled_at` set MUST NOT be offered or
-assigned new separation work, but MUST remain eligible for downloads exactly
-as before; work it already holds is left alone. The admin separation
+assigned new separation work, but its eligibility for downloads MUST be
+unchanged (that is G11's separate switch); work it already holds is left alone. The admin separation
 enable/disable endpoints flip only this new field, never the legacy
 `disabled_at` kill switch. In `prefer`, having no separation-eligible node
 triggers immediate RunPod fallback; `only` waits, while `download_only` and
@@ -793,6 +793,31 @@ triggers immediate RunPod fallback; `only` waits, while `download_only` and
 - Violation smell: an unchecked node losing a download assignment, a fresh
   separation assignment racing the locked write, or `prefer` waiting for a
   node whose separation is unchecked.
+
+### G11 — the download switch is separate and locked
+
+**Invariant:** A node with `download_disabled_at` set MUST NOT be offered or
+assigned new downloads, but its eligibility for separation MUST be unchanged;
+work it already holds is left alone. Assignment re-checks the switch under the
+node's row lock, so a switch-off that commits first wins. The admin download
+endpoints flip only this field.
+- Where: `library/src/shizzle_server/db/repository.py` (`NodeRepository.available`, `create_assignment`, `set_download_disabled`), `library/src/shizzle_server/api/admin.py`
+- Guarded by: `library/tests/test_admin_api.py::test_node_download_switch_leaves_separation_alone`, `library/tests/test_admin_api.py::test_download_switch_wins_the_race_with_an_assignment`
+- Violation smell: one switch changing the other kind of work, or a download
+  assigned after its switch-off committed.
+
+### G12 — the page changes only RunPod's worker count
+
+**Invariant:** The administrator page MUST change only `workersMax` on the
+configured RunPod endpoint: every other field is read and written back, then
+re-read, and any difference is reported as an error. RunPod errors never carry
+the API key or the provider's response body. With `RUNPOD_MANAGE_WORKERS=false`
+(staging, which shares production's endpoint) the page shows the workers and
+MUST refuse to change them.
+- Where: `library/src/shizzle_server/orchestrator/runpod_workers.py`, `library/src/shizzle_server/api/admin.py`, `deploy/vps/compose.staging.yml`
+- Guarded by: `library/tests/test_runpod_workers.py`
+- Violation smell: a save that omits or alters another endpoint field, or
+  staging able to turn production's RunPod workers on or off.
 
 ### G7 — admin retry is source-safe, fenced and fresh
 

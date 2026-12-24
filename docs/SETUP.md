@@ -63,7 +63,6 @@ The template is not a live deployment snapshot and contains no usable secrets.
 | Variables | Used for |
 |---|---|
 | `SHIZZLE_PASSCODE`, `TOKEN_SIGNING_SECRET`, `AUTH_VERSION` | Device tokens; empty passcode disables auth. Changing the passcode revokes existing tokens. |
-| `SHIZZLE_ADMIN_PROXY_SECRET` | Admin proxy secret: Caddy's tailnet-only listeners inject it as `X-Shizzle-Admin`; the API-side `/api/admin/*` check is a separate application change, not present in this revision |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Compose Postgres; production constructs service DSNs from these values |
 | `DATABASE_URL`, `DATA_DIR` | Native and staging API/orchestrator DSN (staging requires explicitly URL-encoded credentials) and shared job working directory |
 | `SHIZZLE_PIPELINE=cloud`, `SHIZZLE_EMBEDDED_ORCHESTRATOR=false` | Production cloud stages and separate orchestrator process |
@@ -77,6 +76,7 @@ The template is not a live deployment snapshot and contains no usable secrets.
 | `SHIZZLE_ADMIN_PROXY_SECRET` | Shared secret the Tailscale-only reverse proxy adds as `X-Shizzle-Admin` to open `/api/admin/*`. Empty (default) = every admin API route 404s: fail closed. Never configure it on the public listener. |
 | `SHIZZLE_ADMIN_OPEN` | `1` skips the admin header check — local development and tests only. Never set it in production. |
 | `RUNPOD_MAX_CONCURRENT` | Environment default for the admin-settable cap on jobs at RunPod at once (unset = no limit, `0` = pause dispatch). The admin page's runtime override wins when a row is stored. |
+| `RUNPOD_MANAGE_WORKERS` | Whether the admin page may change the RunPod endpoint's worker count (default `true`). Staging Compose sets it to `false` because the endpoint is shared with production. |
 
 Use the bucket's actual AWS region. This repository defaults to `us-east-1`;
 that is independent of a developer's general AWS-region preference. CloudFront
@@ -114,7 +114,7 @@ switch controls separation only—unchecked nodes still download URLs.
 3. Configure GitHub credentials, environment approval, SSH host trust and registry
    access following [Automation](AUTOMATION.md). Build the UI and digest-pinned
    API image through the supported release workflow. Apply schema migrations
-   (through `0008_job_dismissal`) through the explicit deploy transaction.
+   (through `0009_node_download_switch`) through the explicit deploy transaction.
 4. Publish the lossless GPU image using `worker-image.yml`, configure/repoint the
    RunPod template, and verify endpoint configuration. Repointing intentionally
    parks the pool; enabling workers is a separate operational action.

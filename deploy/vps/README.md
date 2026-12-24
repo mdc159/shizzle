@@ -163,10 +163,8 @@ it does not create this application release or configure S3/CloudFront.
 request header. The admin surface is served by a second plain-HTTP Caddy
 listener published only on `127.0.0.1:18081`, which injects
 `X-Shizzle-Admin: $SHIZZLE_ADMIN_PROXY_SECRET` upstream; the value lives in
-`/opt/shizzle/prod/.env`. The API-side check of that header is a separate
-application change and is **not present in this revision**; do not assume the
-proxy secret alone enforces application authorization. When that gate lands,
-an empty secret must keep every admin route fail-closed. The host fronts it with
+`/opt/shizzle/prod/.env`. The API compares that header with the same secret;
+an empty secret keeps every admin route closed (404). The host fronts it with
 `tailscale serve --bg --https=8445 http://127.0.0.1:18081`, so the admin URL
 is `https://shizzle.tailfedd3b.ts.net:8445` — tailnet only, real TLS.
 Undo with `tailscale serve --https=8445 off`.
@@ -249,15 +247,13 @@ Data isolation, in one paragraph each:
 - **Separation.** RunPod separation is real: the dispatch payload names the
   staging bucket (`job_input.bucket`), so the endpoint worker's IAM policy
   must allow read/write on it, or staging needs its own endpoint.
-- **Nodes.** `SHIZZLE_NODE_TOKENS` stays empty on staging, so nodes cannot
-  authenticate against it (E6) and production keeps the Mac mini and Dell.
-  URL jobs therefore wait `NODE_DOWNLOAD_WAIT_SECONDS` and fail
-  `NO_NODE_AVAILABLE`; fixing that takes a node agent repointed at the
-  staging origin with staging-only credentials
-  ([docs/WORKER-NODES.md](../../docs/WORKER-NODES.md)).
+- **Nodes.** A node serves staging only when its agent is pointed at the
+  staging origin with staging-only credentials and a token that exists only in
+  the staging `.env` (E6; [docs/WORKER-NODES.md](../../docs/WORKER-NODES.md)).
+  With none online, URL jobs wait and fail `NO_NODE_AVAILABLE`.
 - **Admin.** Staging's listener injects the same `X-Shizzle-Admin` header
-  with the staging `.env`'s secret value. The API-side enforcement is pending
-  the separate application change noted above.
+  with the staging `.env`'s secret value. The RunPod endpoint is shared with
+  production, so staging's page shows its workers but cannot change them.
 
 ### Bringing staging up (ordered, one-time)
 
@@ -401,7 +397,7 @@ chmod 600 .env
 #      DATABASE_URL (same credentials, URL-encoded userinfo), AWS keys,
 #      SHIZZLE_ADMIN_PROXY_SECRET, S3_MEDIA_BUCKET=shizzle-staging-media,
 #      CLOUDFRONT_DOMAIN=<dXXX from step 4>, CLOUDFRONT_KEY_PAIR_ID=<K… from step 3>,
-#      RUNPOD_* if staging separates (SHIZZLE_NODE_TOKENS stays empty);
+#      RUNPOD_* if staging separates;
 #      SHIZZLE_PASSCODE stays empty too — staging runs without a passcode
 #      gate, like production
 # URL-encode a raw password without putting it in shell history; paste the

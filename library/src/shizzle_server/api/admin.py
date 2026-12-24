@@ -74,6 +74,7 @@ from ..orchestrator.runpod_client import (
     RunPodClient,
     is_terminal_dispatch_rejection,
 )
+from ..orchestrator.runpod_workers import MAX_WORKERS, RunPodWorkers, RunPodWorkersError
 from ..orchestrator.runtime import (
     NODE_ROUTING_KEY,
     RUNPOD_MAX_CONCURRENT_KEY,
@@ -363,6 +364,7 @@ class AdminNodeInfo(BaseModel):
     displayName: str
     online: bool
     separationEnabled: bool
+    downloadEnabled: bool
     capabilities: dict[str, Any]
     agentVersion: str | None = None
     lastSeenAt: datetime | None = None
@@ -386,6 +388,20 @@ class AdminSettingsResponse(BaseModel):
     runpodMaxConcurrent: AdminSettingValue
     runpodConfigured: bool
     jobsAtRunpod: int
+    nodeWaitSeconds: float
+
+
+class AdminRunPodResponse(BaseModel):
+    configured: bool
+    manageable: bool
+    maxWorkers: int = MAX_WORKERS
+    workersMax: int | None = None
+    workersRunning: int | None = None
+    error: str | None = None
+
+
+class AdminRunPodUpdate(BaseModel):
+    workersMax: int = Field(ge=0, le=MAX_WORKERS, strict=True)
 
 
 class AdminSettingsUpdate(BaseModel):
@@ -1634,6 +1650,7 @@ async def admin_list_nodes(request: Request, _auth: None = Admin) -> AdminNodeLi
                 displayName=_redact_value(node.display_name or node.id),
                 online=online,
                 separationEnabled=node.separation_disabled_at is None,
+                downloadEnabled=node.download_disabled_at is None,
                 capabilities=dict(node.capabilities or {}),
                 agentVersion=node.agent_version,
                 lastSeenAt=seen,
@@ -1666,6 +1683,93 @@ async def admin_disable_node_separation(
     request: Request, node_id: str, _auth: None = Admin
 ) -> dict[str, bool]:
     return await _set_node_separation_enabled(request, node_id, False)
+
+
+async def _set_node_download_enabled(
+    request: Request, node_id: str, enabled: bool
+) -> dict[str, bool]:
+    if not await _node_repo(request).set_download_disabled(node_id, not enabled):
+        raise HTTPException(404, "Node not found")
+    return {"ok": True, "downloadEnabled": enabled}
+
+
+@router.post("/nodes/{node_id}/download/enable")
+async def admin_enable_node_download(
+    request: Request, node_id: str, _auth: None = Admin
+) -> dict[str, bool]:
+    return await _set_node_download_enabled(request, node_id, True)
+
+
+@router.post("/nodes/{node_id}/download/disable")
+async def admin_disable_node_download(
+    request: Request, node_id: str, _auth: None = Admin
+) -> dict[str, bool]:
+    return await _set_node_download_enabled(request, node_id, False)
+
+
+# --- RunPod workers ----------------------------------------------------------------
+
+
+def _runpod_workers(settings: Settings) -> RunPodWorkers | None:
+    if not (settings.runpod_api_key and settings.runpod_endpoint_id):
+        return None
+    return RunPodWorkers(
+        settings.runpod_api_key, settings.runpod_endpoint_id, settings.runpod_graphql_url
+    )
+
+
+async def _workers_running(settings: Settings) -> int | None:
+    """Workers busy or warm right now; None when RunPod does not say."""
+    try:
+        health = await asyncio.wait_for(_runpod_for(settings).health(), timeout=8)
+    except (StageError, TimeoutError):
+        return None
+    workers = health.get("workers")
+    running = workers.get("running") if isinstance(workers, dict) else None
+    return running if isinstance(running, int) and not isinstance(running, bool) else None
+
+
+@router.get("/runpod")
+async def admin_get_runpod(request: Request, _auth: None = Admin) -> AdminRunPodResponse:
+    settings = _settings(request)
+    client = _runpod_workers(settings)
+    if client is None:
+        return AdminRunPodResponse(configured=False, manageable=False)
+    workers_max: int | None = None
+    error: str | None = None
+    try:
+        workers_max = await client.workers_max()
+    except RunPodWorkersError as exc:
+        error = str(exc)
+    return AdminRunPodResponse(
+        configured=True,
+        manageable=settings.runpod_manage_workers,
+        workersMax=workers_max,
+        workersRunning=await _workers_running(settings),
+        error=error,
+    )
+
+
+@router.put("/runpod")
+async def admin_put_runpod(
+    request: Request, body: AdminRunPodUpdate, _auth: None = Admin
+) -> AdminRunPodResponse:
+    settings = _settings(request)
+    client = _runpod_workers(settings)
+    if client is None:
+        raise HTTPException(409, "RunPod is not configured")
+    if not settings.runpod_manage_workers:
+        raise HTTPException(409, "This server may not change RunPod's workers")
+    try:
+        workers_max = await client.set_workers_max(body.workersMax)
+    except RunPodWorkersError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return AdminRunPodResponse(
+        configured=True,
+        manageable=True,
+        workersMax=workers_max,
+        workersRunning=await _workers_running(settings),
+    )
 
 
 # --- runtime settings ------------------------------------------------------------
@@ -1711,6 +1815,7 @@ async def _settings_response(request: Request) -> AdminSettingsResponse:
         runpodMaxConcurrent=limit_item,
         runpodConfigured=bool(settings.runpod_api_key and settings.runpod_endpoint_id),
         jobsAtRunpod=await _jobs(request).count_runpod_dispatches(),
+        nodeWaitSeconds=settings.node_separate_wait_seconds,
     )
 
 

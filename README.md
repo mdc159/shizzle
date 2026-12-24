@@ -3,15 +3,15 @@
 Shizzle is a cloud karaoke player at <https://shizzle.systems>. Paste a
 YouTube link or upload a video, and it is separated into six stems that you
 play and mix in the browser: vocals, drums, bass, guitar, piano, and shizzle
-(everything else). The owner's own machines, the worker nodes, do the
-downloading and GPU separation; RunPod serverless separates when no node is
-free. A VPS runs the control plane and turns every separation into browser
+(everything else). Worker nodes (the owner's own machines) download, and
+worker nodes or RunPod serverless separate; the owner decides which on the
+[administrator page](#the-administrator-page). A VPS runs the control plane and turns every separation into browser
 media; private S3 stores it and CloudFront delivers it.
 
 ## Start here
 
 - [Setup](docs/SETUP.md): prerequisites, local development, configuration, and production commissioning.
-- [Worker nodes](docs/WORKER-NODES.md): the Mac mini and Dell nodes, routing, credentials; install in [`node/README.md`](node/README.md).
+- [Worker nodes](docs/WORKER-NODES.md): how nodes work, routing, credentials; install in [`node/README.md`](node/README.md).
 - [Architecture and swim lanes](docs/architecture.md): components, job transitions, playback, and remote control.
 - [Testing](docs/TESTING.md): automated suites, stem-format experiments, listening, and continuous playback/scrubbing checks.
 - [Playback troubleshooting](docs/playback-troubleshooting.md): instrumentation and retained experiments.
@@ -45,12 +45,10 @@ flowchart TB
     end
 
     subgraph Nodes["Worker nodes · owner's machines · outbound HTTPS only"]
-        MAC["mac-mini<br/>Mac mini · native · Apple GPU"]
-        DELL["dell-9530<br/>Dell laptop · WSL container · RTX 4070"]
-        OMA["omarchy<br/>Omarchy laptop · native · download only"]
+        NODE["shizzle-node agent<br/>downloads, separates, or both"]
     end
 
-    subgraph RunPod["RunPod serverless · separation fallback"]
+    subgraph RunPod["RunPod serverless · separation"]
         RPAPI["RunPod API"]
         RPW["GPU worker<br/>lossless_handler.py"]
     end
@@ -68,17 +66,11 @@ flowchart TB
     ORC <--> PG
     API --> DISK
     ORC <--> DISK
-    MAC -.->|"heartbeat, take work, report"| CADDY
-    DELL -.->|"heartbeat, take work, report"| CADDY
-    OMA -.->|"heartbeat, take work, report"| CADDY
-    YT -->|"yt-dlp"| MAC
-    YT -->|"yt-dlp"| DELL
-    YT -->|"yt-dlp"| OMA
-    MAC <-->|"source in, 6 WAV stems out"| S3
-    DELL <-->|"source in, 6 WAV stems out"| S3
-    OMA -->|"source video"| S3
+    NODE -.->|"heartbeat, take work, report"| CADDY
+    YT -->|"yt-dlp"| NODE
+    NODE <-->|"source in, 6 WAV stems out"| S3
     ORC <-->|"sources, packages,<br/>published media"| S3
-    ORC -.->|"submit and poll,<br/>only when no node is free"| RPAPI
+    ORC -.->|"submit and poll"| RPAPI
     RPAPI <--> RPW
     RPW <-->|"source in, 6 WAV stems out"| S3
     API -->|"read manifest"| S3
@@ -94,7 +86,7 @@ flowchart TB
 | VPS (`/opt/shizzle/prod`) | Caddy, `api`, `orchestrator`, Postgres, one digest-pinned image for api and orchestrator | the job ledger, the library, node tokens, RunPod and AWS settings (`.env`) |
 | Private S3 (`karaoke-pimpshizzle`) | storage only | sources, lossless packages, published generations, drop-box imports |
 | CloudFront | the CDN in front of S3 | nothing of its own; serves published media to signed browsers |
-| Worker nodes | `shizzle-node` agent: Mac mini natively, Dell 9530 as a container in WSL | a node token and a scoped IAM key each; working files only while a job runs |
+| Worker nodes | `shizzle-node` agent; which ones exist and are online is on the administrator page | a node token and a scoped IAM key each; working files only while a job runs |
 | RunPod | serverless GPU worker from `ghcr.io/mdc159/shizzle/worker` | nothing between jobs |
 | GitHub | CI, image builds, the approval-gated production deploy | source, images in GHCR |
 
@@ -107,10 +99,10 @@ flowchart LR
     DQ -- "no" --> WAIT["Job waits for a node<br/>(up to 24 h)"]
     WAIT --> DQ
     UP["Upload a video file"] --> VS["VPS saves it and<br/>copies source.mp4 to S3"]
-    DL --> SQ{"Separation node<br/>free?"}
+    DL --> SQ{"Who separates?<br/>(administrator page)"}
     VS --> SQ
-    SQ -- "yes" --> NS["Node separates on its GPU:<br/>6 float32 WAV stems,<br/>handoff.json last"]
-    SQ -- "none within 2 min" --> RS["RunPod separates:<br/>the same package"]
+    SQ -- "a node" --> NS["Node separates on its GPU:<br/>6 float32 WAV stems,<br/>handoff.json last"]
+    SQ -- "RunPod" --> RS["RunPod separates:<br/>the same package"]
     NS --> VER["VPS verifies the package:<br/>hashes, alignment, source"]
     RS --> VER
     VER --> ENC["VPS sets mix gain, encodes<br/>6 AAC stems + silent H.264"]
@@ -122,28 +114,32 @@ flowchart LR
   (datacenter addresses are blocked), and RunPod cannot download either, so a
   link waits for a node to come online and fails `NO_NODE_AVAILABLE` after 24
   hours. Only single YouTube videos are accepted.
-- **Separation** goes to a free node first, for links and uploads alike. If no
-  node takes it within two minutes, RunPod runs the same code
-  (`stemsplit/lossless_handler.py`) and hands back the same package.
+- **Separation** goes to a node or to RunPod, as chosen on the administrator
+  page. Both run the same code (`stemsplit/lossless_handler.py`) and hand back
+  the same package.
 - **Everything after separation happens on the VPS**: verification, the
   shared mix gain, AAC and video encoding, immutable publication, and the
-  library row. The first link through production (2026-11-05, a 5:03 song)
-  took two minutes on the Mac mini and six on the VPS.
+  library row.
 - Completion is always proven by a marker object in S3 (`source.json`,
   `handoff.json`, `manifest.json`, each written last), never by a callback.
   Interrupted work is recovered from those markers and the job ledger.
 
 Three pages share the passcode gate: `/` plays and mixes tracks, `/remote`
 controls a playing browser, and `/dashboard` shows job stages, which machine
-holds each job, and which nodes are online. Routing is set by
-`SHIZZLE_NODE_ROUTING` on the VPS: `prefer` (production), `only` (never
-RunPod), `download_only` (nodes download, RunPod separates everything at once)
-or `off` (links fail `YTDLP_BLOCKED`, RunPod separates everything).
+holds each job, and which nodes are online.
 
-`/admin` is the owner's console: job tracing with discrepancy evidence, node
-separation switches, and runtime control of routing and the RunPod limit. Its
-API answers only through the Tailscale-only proxy and returns 404 everywhere
-else.
+### The administrator page
+
+`/admin` is where the owner sees and decides how things run. It shows which
+machines are online right now, who can download and who can separate, and
+whether RunPod has workers. From it the owner chooses who splits songs, turns
+downloading or splitting on or off per machine, sets the number of RunPod
+workers, and traces, retries or dismisses jobs. Changes apply to the next
+decision without a restart. These docs therefore do not say which machine
+does what.
+
+The page is on the tailnet only, at <https://shizzle.tailfedd3b.ts.net:8445/admin>;
+on the public site the page and its API answer 404.
 
 ## Media contracts
 
@@ -172,7 +168,7 @@ library/
     db/              Models, leases, jobs, nodes, library and telemetry repositories
     orchestrator/    Source upload, node and RunPod dispatch/poll/recovery, stage loop
     publish/         Lossless intake, delivery profile, audits and publication
-  alembic/           Schema migrations (0001 through 0006)
+  alembic/           Schema migrations (`0001` onward)
   tests/             Unit and real-Postgres contract tests
 node/                Worker-node agent (shizzle-node): download and separate
 stemsplit/           Lossless separation code (RunPod image and nodes) and retained reference code

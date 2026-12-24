@@ -38,7 +38,7 @@ const MAX_POLL_DURATION = 60 * 60 * 1000; // 1 hour (Demucs can be slow)
 // effective window with the job; this is only the fallback.
 const DEFAULT_URL_POLL_DURATION = 25 * 60 * 60 * 1000;
 
-/** The node id from an executor string ("node:mac-mini" -> "mac-mini"), else null. */
+/** The node id from an executor string ("node:<id>" -> "<id>"), else null. */
 const executorNode = (executor?: string | null): string | null =>
   executor && executor.startsWith('node:') ? executor.slice('node:'.length) : null;
 

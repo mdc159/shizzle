@@ -319,7 +319,7 @@ NODE_ASSIGNMENT_OPEN = frozenset(
 
 
 class Node(Base):
-    """A home worker node (Mac mini, Dell) that pulls assignments over the API.
+    """A home worker node that pulls assignments over the API.
 
     Rows are created by the first authenticated heartbeat. Authentication is
     the per-node bearer token from ``SHIZZLE_NODE_TOKENS`` (E3: secrets only
@@ -342,9 +342,10 @@ class Node(Base):
     )
     # Legacy operator kill switch: a disabled node is never assigned work.
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Admin console switch: suppress only new separation assignments. Downloads
-    # remain eligible because URL ingest depends on residential-IP home nodes.
+    # Admin console switches, one per kind of work: each suppresses only new
+    # assignments of its kind.
     separation_disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    download_disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )

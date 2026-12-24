@@ -79,6 +79,7 @@ const nodesPayload = () => ({
       displayName: 'Mac mini',
       online: true,
       separationEnabled: true,
+      downloadEnabled: true,
       capabilities: { download: true, separate: true, device: 'mps' },
       agentVersion: '0.4.0',
       lastSeenAt: minutesAgo(0.2),
@@ -98,6 +99,7 @@ const nodesPayload = () => ({
       displayName: 'Dell 9530',
       online: false,
       separationEnabled: false,
+      downloadEnabled: true,
       capabilities: { separate: true, device: 'cuda' },
       agentVersion: '0.4.0',
       lastSeenAt: minutesAgo(240),
@@ -124,6 +126,16 @@ const settingsPayload = () => ({
   runpodMaxConcurrent: { value: 2, source: 'database', error: null },
   runpodConfigured: true,
   jobsAtRunpod: 1,
+  nodeWaitSeconds: 120,
+});
+
+const runpodPayload = (workersMax: number | null = 2) => ({
+  configured: true,
+  manageable: true,
+  maxWorkers: 10,
+  workersMax,
+  workersRunning: 1,
+  error: workersMax === null ? 'RunPod answered HTTP 503' : null,
 });
 
 const detailPayload = (withS3: boolean) => ({
@@ -250,6 +262,8 @@ function routeAdminApi(page: Page, captured: Captured) {
     route.fulfill({ json: nodesPayload() })
   );
 
+  void page.route('**/api/admin/runpod', (route) => route.fulfill({ json: runpodPayload() }));
+
   void page.route('**/api/admin/tracks*', (route) =>
     route.fulfill({ json: { tracks: [trackPayload()] } })
   );
@@ -349,8 +363,8 @@ test.describe('Admin page (/admin)', () => {
     routeAdminApi(page, captured);
     await page.goto('/admin');
 
-    await expect(page.getByText('Max performance')).toBeVisible({ timeout: 10_000 });
-    await page.getByText('Max performance').click();
+    await expect(page.getByLabel('RunPod only')).toBeVisible({ timeout: 10_000 });
+    await page.getByLabel('RunPod only').click();
     await expect
       .poll(() => captured.puts.find((put) => put.nodeRouting === 'download_only'))
       .toBeTruthy();
@@ -361,7 +375,7 @@ test.describe('Admin page (/admin)', () => {
       .toBeTruthy();
 
     // Node use switch posts disable (click toggles the checkbox).
-    await page.getByLabel('Separate stems on this node: Mac mini').click();
+    await page.getByLabel('Split stems on Mac mini').click();
     await expect.poll(() => captured.nodePosts.length).toBe(1);
     expect(captured.nodePosts[0]).toContain('/api/admin/nodes/mac-mini/separation/disable');
   });
@@ -385,14 +399,75 @@ test.describe('Admin page (/admin)', () => {
     const paused = page.getByRole('button', { name: 'Paused' });
     await expect(noLimit).toHaveAttribute('aria-pressed', 'true');
     await expect(paused).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.getByText('no effect in Max performance')).toBeVisible();
+    await expect(page.getByText('no effect in RunPod only')).toBeVisible();
 
     limit = 0;
     mode = 'prefer';
     await page.getByTitle('Refresh').click();
     await expect(paused).toHaveAttribute('aria-pressed', 'true');
     await expect(noLimit).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.getByText('Unchecked nodes still download')).toBeVisible();
+    await expect(page.getByText('A switch applies to new work')).toBeVisible();
+  });
+
+  test('says who downloads and splits now, and warns when nothing can', async ({ page }) => {
+    const captured: Captured = { puts: [], nodePosts: [], statusQueries: [], s3Queries: [] };
+    routeAdminApi(page, captured);
+    let online = true;
+    await page.route('**/api/admin/nodes', (route) => {
+      const payload = nodesPayload();
+      payload.nodes[0].online = online;
+      return route.fulfill({ json: payload });
+    });
+    let workers = 2;
+    await page.route('**/api/admin/runpod', (route) => {
+      if (route.request().method() === 'PUT') {
+        workers = (route.request().postDataJSON() as { workersMax: number }).workersMax;
+      }
+      return route.fulfill({ json: runpodPayload(workers) });
+    });
+    await page.goto('/admin');
+    const now = page.locator('section[aria-label="Right now"]');
+    await expect(now.getByText('Mac mini', { exact: true })).toBeVisible();
+    await expect(now.getByText('Mac mini, otherwise RunPod', { exact: true })).toBeVisible();
+    await expect(page.getByText('2 allowed · 1 running now')).toBeVisible();
+
+    online = false;
+    await page.getByTitle('Refresh').click();
+    await expect(now.getByText('RunPod', { exact: true })).toBeVisible();
+    await expect(now.getByText('no machine is online and switched on for downloads')).toBeVisible();
+
+    await page.getByRole('group', { name: 'RunPod workers' }).getByRole('button', { name: 'Off' }).click();
+    await expect(now.getByText('RunPod is set to 0 workers')).toBeVisible();
+    expect(workers).toBe(0);
+  });
+
+  test('switches downloads per machine and hides work a machine cannot do', async ({ page }) => {
+    const captured: Captured = { puts: [], nodePosts: [], statusQueries: [], s3Queries: [] };
+    routeAdminApi(page, captured);
+    let posted = '';
+    await page.route('**/api/admin/nodes/*/download/disable', (route) => {
+      posted = route.request().url();
+      return route.fulfill({ json: { ok: true, downloadEnabled: false } });
+    });
+    await page.goto('/admin');
+    await page.getByLabel('Download on Mac mini').click();
+    await expect.poll(() => posted).toContain('/nodes/mac-mini/download/disable');
+    await expect(page.getByLabel('Download on Dell 9530')).toHaveCount(0);
+  });
+
+  test('shows a refused RunPod change and keeps the real count', async ({ page }) => {
+    const captured: Captured = { puts: [], nodePosts: [], statusQueries: [], s3Queries: [] };
+    routeAdminApi(page, captured);
+    await page.route('**/api/admin/runpod', (route) =>
+      route.request().method() === 'PUT'
+        ? route.fulfill({ status: 502, json: { detail: 'RunPod answered HTTP 500' } })
+        : route.fulfill({ json: runpodPayload(1) })
+    );
+    await page.goto('/admin');
+    const workers = page.getByRole('group', { name: 'RunPod workers' });
+    await workers.getByRole('button', { name: '3' }).click();
+    await expect(page.getByText('RunPod answered HTTP 500')).toBeVisible();
+    await expect(workers.getByRole('button', { name: '1' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('ignores a slower detail response after the selected job changes', async ({ page }) => {
@@ -485,11 +560,11 @@ test.describe('Admin page (/admin)', () => {
       route.fulfill({ status: 500, json: { detail: 'database is read-only' } })
     );
     await page.goto('/admin');
-    const checkbox = page.getByLabel('Separate stems on this node: Mac mini');
+    const checkbox = page.getByLabel('Split stems on Mac mini');
     await expect(checkbox).toBeChecked();
     await checkbox.click();
     await expect(page.getByText('database is read-only')).toBeVisible();
-    await expect(page.getByLabel('Separate stems on this node: Mac mini')).toBeChecked();
+    await expect(page.getByLabel('Split stems on Mac mini')).toBeChecked();
   });
 
   test('preserves one node error while another node is changed', async ({ page }) => {
@@ -500,14 +575,14 @@ test.describe('Admin page (/admin)', () => {
       route.fulfill({ status: 500, json: { detail: 'Mac maintenance refusal' } })
     );
     await page.goto('/admin');
-    await page.getByLabel('Separate stems on this node: Mac mini').click();
+    await page.getByLabel('Split stems on Mac mini').click();
     await expect(page.getByText('Mac maintenance refusal')).toBeVisible({ timeout: 5000 });
     await Promise.all([
       page.waitForResponse((response) => response.url().includes('/nodes/dell-9530/separation/enable')),
-      page.getByLabel('Separate stems on this node: Dell 9530').click(),
+      page.getByLabel('Split stems on Dell 9530').click(),
     ]);
     await expect(page.getByText('Mac maintenance refusal')).toBeVisible({ timeout: 5000 });
-    await expect(page.getByLabel('Separate stems on this node: Mac mini')).toBeChecked();
+    await expect(page.getByLabel('Split stems on Mac mini')).toBeChecked();
   });
 
   test('aborts a hung settings request at the refresh timeout', async ({ page }) => {

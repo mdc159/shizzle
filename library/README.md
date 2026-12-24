@@ -28,20 +28,17 @@ local job directory.
 | Source / mode | Current behavior |
 | --- | --- |
 | Upload, `SHIZZLE_PIPELINE=cloud` | `pending → downloading → dispatched → verifying → publishing → ready`, subject to configuration and validation gates. |
-| URL submission (one YouTube video), `cloud` | A worker node downloads it (`downloading`), then the same path as an upload. With no node online it waits up to 24 h, then fails `NO_NODE_AVAILABLE`; with `SHIZZLE_NODE_ROUTING=off` it fails `YTDLP_BLOCKED`. |
+| URL submission (one YouTube video), `cloud` | A worker node downloads it (`downloading`), then the same path as an upload. With no node online it waits up to 24 h, then fails `NO_NODE_AVAILABLE`; with routing `off` it fails `YTDLP_BLOCKED`. |
 | Local reference pipeline | Runs local FFmpeg/Demucs through verification; publication of its `local/` location is refused by invariant C7. It is not an end-to-end library startup path. |
 | Test pipeline | Deterministic fault-injection stages; requires `SHIZZLE_ALLOW_TEST_PIPELINE=1`, produces no playable media, and publication is refused. |
 
-Separation routing is `prefer` / `only` / `off` / `download_only` (max
-performance: nodes download, RunPod always separates) from
-`SHIZZLE_NODE_ROUTING`. The owner can switch the mode and the RunPod
-concurrency limit at runtime from the administrator page (`/api/admin`,
-`runtime_settings` table); the orchestrator re-reads the effective value at
-each routing decision, and a missing runtime value falls back to the
-environment.
+Who separates (a node or RunPod), which nodes may download or separate, and
+the RunPod limits are controlled on the administrator page (`/api/admin`); the
+orchestrator re-reads the effective routing at each decision
+([Worker nodes](../docs/WORKER-NODES.md#routing-policy-in-the-orchestrator)).
 
 Cloud ingestion needs an online worker node or a working RunPod
-configuration with available capacity; separation tries a node first
+configuration with available capacity
 ([Worker nodes](../docs/WORKER-NODES.md)). The presence of implementation and passing unit tests does not
 prove a deployment has those prerequisites.
 
@@ -61,7 +58,7 @@ prove a deployment has those prerequisites.
 - `src/shizzle_server/publish/` — lossless intake, drop-box import, delivery policy, media/audio
   audits, immutable S3 promotion, and generation migration tooling.
 - `alembic/` — Postgres schema migrations. The current linear chain ends at
-  `0008_job_dismissal`; production migrations belong to the deploy transaction.
+  `0009_node_download_switch`; production migrations belong to the deploy transaction.
 - `tests/` — isolated unit/media tests and the real-Postgres contract suite.
 
 ## Development setup

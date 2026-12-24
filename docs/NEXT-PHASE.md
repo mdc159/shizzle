@@ -271,8 +271,8 @@ For context (working estimate): 28 x 0.65 GB is about 18 GB, which is
 about $0.40/month at standard S3 pricing. Following the owner's
 preference (working default): lossless packages for experiments live on a
 local drive, as a `lossless/<track-id>/` tree mirroring the package
-layout (the path is a placeholder); separation runs on the Dell 9530
-(RTX 4070) or the Mac; only derived browser packages go to S3.
+layout (the path is a placeholder); separation runs on a node
+with a GPU; only derived browser packages go to S3.
 
 To regain lossless stems for the ~25 legacy tracks:
 

@@ -309,6 +309,7 @@ export interface AdminNode {
   displayName: string;
   online: boolean;
   separationEnabled: boolean;
+  downloadEnabled: boolean;
   capabilities: Record<string, unknown>;
   agentVersion?: string | null;
   lastSeenAt?: string | null;
@@ -334,5 +335,16 @@ export interface AdminSettings {
   };
   runpodConfigured: boolean;
   jobsAtRunpod: number;
+  nodeWaitSeconds: number;
+}
+
+/** RunPod's own worker count, read from RunPod. */
+export interface AdminRunPod {
+  configured: boolean;
+  manageable: boolean;
+  maxWorkers: number;
+  workersMax: number | null;
+  workersRunning: number | null;
+  error?: string | null;
 }
 

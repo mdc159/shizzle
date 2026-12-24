@@ -2151,6 +2151,13 @@ class HeartbeatRepository:
             return _aware(res.scalar_one_or_none())
 
 
+def _switched_off(node: Node, kind: NodeAssignmentKind) -> bool:
+    """Whether the admin page switched this kind of work off for the node."""
+    if kind == NodeAssignmentKind.separate:
+        return node.separation_disabled_at is not None
+    return node.download_disabled_at is not None
+
+
 class NodeRepository:
     """Worker-node registry and assignments (docs/WORKER-NODES.md).
 
@@ -2240,6 +2247,16 @@ class NodeRepository:
             node.updated_at = utcnow()
             return True
 
+    async def set_download_disabled(self, node_id: str, disabled: bool) -> bool:
+        """Toggle only new downloads; separation remains eligible (G11)."""
+        async with self._sf() as session, session.begin():
+            node = await session.get(Node, node_id, with_for_update=True)
+            if node is None:
+                return False
+            node.download_disabled_at = utcnow() if disabled else None
+            node.updated_at = utcnow()
+            return True
+
     async def available(
         self,
         kind: NodeAssignmentKind,
@@ -2270,10 +2287,7 @@ class NodeRepository:
             if (
                 isinstance(node.capabilities, dict)
                 and bool(node.capabilities.get(kind.value))
-                and (
-                    kind != NodeAssignmentKind.separate
-                    or node.separation_disabled_at is None
-                )
+                and not _switched_off(node, kind)
             )
         ]
 
@@ -2305,10 +2319,7 @@ class NodeRepository:
             if (
                 node is None or node.disabled_at is not None
                 or node.busy_assignment_id is not None
-                or (
-                    kind == NodeAssignmentKind.separate
-                    and node.separation_disabled_at is not None
-                )
+                or _switched_off(node, kind)
             ):
                 return None
             assignment = NodeAssignment(

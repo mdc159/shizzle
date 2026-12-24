@@ -20,14 +20,17 @@ import {
   getAdminJobDetail,
   getAdminJobs,
   getAdminNodes,
+  getAdminRunPod,
   getAdminSettings,
   getAdminTracks,
+  putAdminRunPod,
   putAdminSettings,
   releaseAdminAssignment,
   restoreAdminJob,
   retryAdminJob,
-  setAdminNodeSeparationEnabled,
+  setAdminNodeWorkEnabled,
   setAdminTrackDeleted,
+  type NodeWork,
 } from '@/lib/api';
 import type {
   AdminBulkResult,
@@ -37,6 +40,7 @@ import type {
   AdminJobRow,
   AdminLibraryTrack,
   AdminNode,
+  AdminRunPod,
   AdminSettings,
   EvidenceStatus,
   JobStatus,
@@ -45,6 +49,8 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 const POLL_MS = 5000;
+// RunPod is asked over the internet, so less often than our own server.
+const RUNPOD_POLL_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const JOB_PAGE_SIZE = 50;
 
@@ -62,26 +68,55 @@ const STATUS_FILTERS: (JobStatus['status'] | 'all')[] = [
 
 const ROUTING_MODES: { value: string; label: string; description: string }[] = [
   {
+    value: 'download_only',
+    label: 'RunPod only',
+    description: 'RunPod splits every song. My machines only download links.',
+  },
+  {
     value: 'prefer',
-    label: 'Prefer nodes',
-    description: 'An online node takes the work; RunPod after a 2-minute wait.',
+    label: 'My machines first',
+    description: 'A machine that is online splits the song; RunPod takes it when none is free.',
   },
   {
     value: 'only',
-    label: 'Nodes only',
-    description: 'Never RunPod: jobs wait until a node is online.',
+    label: 'My machines only',
+    description: 'Never RunPod. Songs wait until a machine is online.',
   },
   {
     value: 'off',
-    label: 'Off',
-    description: 'No nodes: link jobs are refused and RunPod separates uploads.',
-  },
-  {
-    value: 'download_only',
-    label: 'Max performance',
-    description: 'Nodes only download links; separation always goes to RunPod at once.',
+    label: 'No machines',
+    description: 'RunPod splits uploads. YouTube links are refused.',
   },
 ];
+
+const can = (node: AdminNode, kind: 'download' | 'separate') => Boolean(node.capabilities?.[kind]);
+
+/** Who takes new work with what is online and switched on right now. */
+const currentWorkers = (
+  nodes: AdminNode[],
+  routing: string | null,
+  settings: AdminSettings,
+  runpod: AdminRunPod | null
+) => {
+  const downloaders =
+    routing === 'off'
+      ? []
+      : nodes.filter((n) => n.online && can(n, 'download') && n.downloadEnabled).map((n) => n.displayName);
+  const splitters =
+    routing === 'prefer' || routing === 'only'
+      ? nodes.filter((n) => n.online && can(n, 'separate') && n.separationEnabled).map((n) => n.displayName)
+      : [];
+  let runpodProblem: string | null = null;
+  if (routing === 'only') runpodProblem = 'not used in this mode';
+  else if (!settings.runpodConfigured) runpodProblem = 'not configured';
+  else if (settings.runpodMaxConcurrent.value === 0) runpodProblem = 'paused below';
+  else if (runpod?.workersMax === 0) runpodProblem = 'set to 0 workers';
+  const viaRunpod = runpod?.workersMax == null ? 'RunPod (worker count unknown)' : 'RunPod';
+  const splitting = [splitters.join(' or '), runpodProblem === null ? viaRunpod : '']
+    .filter(Boolean)
+    .join(', otherwise ');
+  return { downloading: downloaders.join(' or '), splitting, runpodProblem };
+};
 
 const FLAG_LABELS: Record<string, string> = {
   ready_without_track: 'ready without track row',
@@ -166,6 +201,7 @@ export const AdminPage: React.FC = () => {
   const [duplicates, setDuplicates] = useState<AdminDuplicateGroup[]>([]);
   const [duplicateResults, setDuplicateResults] = useState<Record<string, AdminDuplicateActionResult[]>>({});
   const [settings, setSettings] = useState<AdminSettings | null>(null);
+  const [runpod, setRunpod] = useState<AdminRunPod | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -261,6 +297,25 @@ export const AdminPage: React.FC = () => {
       pollAbort.current = null;
     };
   }, [refresh]);
+
+  useEffect(() => {
+    if (unavailable) return;
+    const controller = new AbortController();
+    const load = () => {
+      getAdminRunPod(controller.signal)
+        .then(setRunpod)
+        .catch(() => {
+          // Never leave an old worker count on screen as if it were current.
+          if (!controller.signal.aborted) setRunpod(null);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, RUNPOD_POLL_MS);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [unavailable]);
 
   const loadDetail = useCallback(
     async (jobId: string, withS3: boolean) => {
@@ -458,8 +513,12 @@ export const AdminPage: React.FC = () => {
               </p>
             )}
 
+            <NowSection nodes={nodes} settings={settings} effectiveRouting={effectiveRouting} runpod={runpod} />
+
             <RoutingSection
               settings={settings}
+              runpod={runpod}
+              onRunpod={setRunpod}
               effectiveRouting={effectiveRouting}
               limitDraft={limitDraft}
               setLimitDraft={(value) => {
@@ -800,24 +859,129 @@ const DuplicatesSection: React.FC<{
   </section>
 );
 
+// --- what happens to a new song right now -----------------------------------------
+
+const NowSection: React.FC<{
+  nodes: AdminNode[];
+  settings: AdminSettings | null;
+  effectiveRouting: string | null;
+  runpod: AdminRunPod | null;
+}> = ({ nodes, settings, effectiveRouting, runpod }) => {
+  if (!settings) return null;
+  const { downloading, splitting, runpodProblem } = currentWorkers(nodes, effectiveRouting, settings, runpod);
+  const row = (label: string, who: string, problem: string) => (
+    <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 p-3">
+      <p className="text-xs text-zinc-500">{label}</p>
+      {who ? (
+        <p className="mt-1 font-medium text-green-300">{who}</p>
+      ) : (
+        <p role="alert" className="mt-1 flex items-start gap-2 text-sm font-medium text-red-400">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {problem}
+        </p>
+      )}
+    </div>
+  );
+  return (
+    <section aria-label="Right now">
+      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Right now</h2>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {row(
+          'YouTube links are downloaded by',
+          downloading,
+          effectiveRouting === 'off'
+            ? 'Nothing: links are refused in this mode.'
+            : 'Nothing: no machine is online and switched on for downloads. Links will wait.'
+        )}
+        {row(
+          'Songs are split by',
+          splitting,
+          effectiveRouting === 'only' || effectiveRouting === 'prefer'
+            ? `Nothing: no machine is online to split songs, and RunPod is ${runpodProblem}.`
+            : `Nothing: RunPod is ${runpodProblem}.`
+        )}
+      </div>
+    </section>
+  );
+};
+
 // --- routing + RunPod limit -----------------------------------------------------
+
+const RunPodWorkersControl: React.FC<{
+  runpod: AdminRunPod | null;
+  onChanged: (next: AdminRunPod) => void;
+}> = ({ runpod, onChanged }) => {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (runpod && !runpod.configured) return null;
+  const set = async (workers: number) => {
+    setSaving(true);
+    setError(null);
+    try {
+      onChanged(await putAdminRunPod(workers));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'RunPod did not accept the change');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const current = runpod?.workersMax ?? null;
+  const top = Math.min(runpod?.maxWorkers ?? 0, Math.max(3, current ?? 0));
+  return (
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">RunPod workers</p>
+      <p className="mt-1 text-xs text-zinc-500">
+        {current === null
+          ? (runpod?.error ?? 'Asking RunPod…')
+          : `${current} allowed${runpod?.workersRunning == null ? '' : ` · ${runpod.workersRunning} running now`}`}
+      </p>
+      {runpod?.manageable && current !== null && (
+        <div className="mt-2 flex items-center gap-2" role="group" aria-label="RunPod workers">
+          {Array.from({ length: top + 1 }, (_, n) => (
+            <Button
+              key={n}
+              size="sm"
+              variant="outline"
+              disabled={saving}
+              aria-pressed={current === n}
+              className={cn(current === n && 'border-zinc-400 bg-zinc-800')}
+              onClick={() => void set(n)}
+            >
+              {n === 0 ? 'Off' : n}
+            </Button>
+          ))}
+          {saving && <Loader2 className="h-4 w-4 animate-spin text-zinc-500" />}
+        </div>
+      )}
+      {runpod && !runpod.manageable && (
+        <p className="mt-2 text-xs text-zinc-500">Shared with production; change it on the production page.</p>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-red-400">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+};
 
 const RoutingSection: React.FC<{
   settings: AdminSettings | null;
+  runpod: AdminRunPod | null;
+  onRunpod: (next: AdminRunPod) => void;
   effectiveRouting: string | null;
   limitDraft: string;
   setLimitDraft: (value: string) => void;
   routingSaving: boolean;
   routingMessage: string | null;
   onSave: (update: { nodeRouting?: string | null; runpodMaxConcurrent?: number | null }) => void;
-}> = ({ settings, effectiveRouting, limitDraft, setLimitDraft, routingSaving, routingMessage, onSave }) => {
+}> = ({ settings, runpod, onRunpod, effectiveRouting, limitDraft, setLimitDraft, routingSaving, routingMessage, onSave }) => {
   if (!settings) return null;
   const sourceLabel = (source: 'database' | 'environment') =>
     source === 'database' ? 'set here' : 'from environment';
   return (
     <section aria-label="Routing" className="rounded-lg border border-zinc-800 bg-zinc-950/50 p-4">
       <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
-        <ServerCog className="h-4 w-4" /> Routing
+        <ServerCog className="h-4 w-4" /> Who splits songs
       </h2>
       <div className="grid gap-2 sm:grid-cols-2">
         {ROUTING_MODES.map((mode) => {
@@ -850,14 +1014,24 @@ const RoutingSection: React.FC<{
       </div>
       <p className="mt-2 text-xs text-zinc-500">
         Current mode:{' '}
-        <span className="text-zinc-300">{effectiveRouting ?? 'unknown'}</span> (
+        <span className="text-zinc-300">
+          {ROUTING_MODES.find((mode) => mode.value === effectiveRouting)?.label ?? 'unknown'}
+        </span>{' '}
+        (
         {sourceLabel(settings.nodeRouting.source)})
         {settings.nodeRouting.error && (
           <span className="text-amber-400"> — stored value invalid: {settings.nodeRouting.error}</span>
         )}
       </p>
 
-      <div className="mt-5 flex flex-wrap items-end gap-3 border-t border-zinc-800 pt-4">
+      {effectiveRouting === 'prefer' && (
+        <p className="mt-1 text-xs text-zinc-500">
+          A song waits {settings.nodeWaitSeconds}s for a machine before it goes to RunPod.
+        </p>
+      )}
+
+      <div className="mt-5 flex flex-wrap items-start gap-x-10 gap-y-5 border-t border-zinc-800 pt-4">
+        <RunPodWorkersControl runpod={runpod} onChanged={onRunpod} />
         <div>
           <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
             RunPod jobs at once
@@ -914,8 +1088,6 @@ const RoutingSection: React.FC<{
           </div>
           <p className="mt-2 text-xs text-zinc-500">
             No limit stores an unlimited database override; it does not restore the environment default.
-            RunPod&apos;s own worker count is set at RunPod and is not shown here; at zero workers no
-            separation can run there.
           </p>
         </div>
         {routingSaving && <Loader2 className="h-4 w-4 animate-spin text-zinc-500" />}
@@ -937,7 +1109,7 @@ const NodesSection: React.FC<{
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [pendingNode, setPendingNode] = useState<string | null>(null);
 
-  const toggle = async (node: AdminNode, enabled: boolean) => {
+  const toggle = async (node: AdminNode, work: NodeWork, enabled: boolean) => {
     setPendingNode(node.id);
     setErrors((prev) => {
       const next = { ...prev };
@@ -945,7 +1117,7 @@ const NodesSection: React.FC<{
       return next;
     });
     try {
-      await setAdminNodeSeparationEnabled(node.id, enabled);
+      await setAdminNodeWorkEnabled(node.id, work, enabled);
       onChanged();
     } catch (err) {
       // No optimistic write: the checkbox remains at the confirmed state.
@@ -958,9 +1130,9 @@ const NodesSection: React.FC<{
 
   return (
     <section aria-label="Worker nodes">
-      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Nodes</h2>
+      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Machines</h2>
       {nodes.length === 0 ? (
-        <p className="text-sm text-zinc-600">No worker nodes registered.</p>
+        <p className="text-sm text-zinc-600">No machine has ever connected.</p>
       ) : (
         <div className="grid gap-2 lg:grid-cols-2">
           {nodes.map((node) => {
@@ -983,23 +1155,38 @@ const NodesSection: React.FC<{
                       <span className="text-xs text-zinc-500">{device}</span>
                     )}
                   </span>
-                  <label className="flex items-center gap-2 text-xs text-zinc-400">
-                    Separate stems on this node
-                    <input
-                      type="checkbox"
-                      checked={node.separationEnabled}
-                      disabled={pendingNode === node.id}
-                      onChange={(event) => void toggle(node, event.target.checked)}
-                      aria-label={`Separate stems on this node: ${node.displayName}`}
-                    />
-                  </label>
+                  <span className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-xs text-zinc-400">
+                    {can(node, 'download') && (
+                      <label className="flex items-center gap-2">
+                        Download
+                        <input
+                          type="checkbox"
+                          checked={node.downloadEnabled}
+                          disabled={pendingNode === node.id}
+                          onChange={(event) => void toggle(node, 'download', event.target.checked)}
+                          aria-label={`Download on ${node.displayName}`}
+                        />
+                      </label>
+                    )}
+                    {can(node, 'separate') && (
+                      <label className="flex items-center gap-2">
+                        Split stems
+                        <input
+                          type="checkbox"
+                          checked={node.separationEnabled}
+                          disabled={pendingNode === node.id}
+                          onChange={(event) => void toggle(node, 'separation', event.target.checked)}
+                          aria-label={`Split stems on ${node.displayName}`}
+                        />
+                      </label>
+                    )}
+                  </span>
                 </div>
                 <div className="mt-1 text-xs text-zinc-500">
-                  seen {age(node.lastSeenAt)} ·{' '}
+                  {node.online ? 'online' : 'offline'} · seen {age(node.lastSeenAt)} ·{' '}
                   {node.currentAssignment
                     ? `${node.currentAssignment.kind} ${node.currentAssignment.status} (${node.currentAssignment.phase ?? '—'}), heartbeat ${age(node.currentAssignment.heartbeatAt)}`
                     : 'idle'}
-                  {!node.separationEnabled && <span className="text-red-400"> · separation unchecked</span>}
                 </div>
                 {errors[node.id] && (
                   <p role="alert" data-node-error={node.id} className="mt-2 text-sm text-red-400">
@@ -1013,12 +1200,10 @@ const NodesSection: React.FC<{
       )}
       <p className="mt-2 text-xs text-zinc-500">
         {effectiveRouting === 'download_only'
-          ? 'These switches have no effect in Max performance: every separation goes to RunPod.'
+          ? 'Split stems has no effect in RunPod only: every song is split at RunPod.'
           : effectiveRouting === 'off'
-            ? 'These switches have no effect while node routing is off.'
-            : effectiveRouting === 'only'
-              ? 'Unchecked nodes still download; separation waits for a checked node.'
-              : 'Unchecked nodes still download; they just hand separation to another node or RunPod.'}
+            ? 'These switches have no effect in No machines.'
+            : 'A switch applies to new work; a job already running on the machine finishes.'}
       </p>
     </section>
   );

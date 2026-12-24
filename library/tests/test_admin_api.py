@@ -461,6 +461,41 @@ async def test_nodes_listing_enable_and_disable(admin_client):
     assert (await c.post("/api/admin/nodes/ghost/separation/enable", headers=HEADERS)).status_code == 404
 
 
+async def test_node_download_switch_leaves_separation_alone(admin_client):
+    c, app = admin_client
+    repo = app.state.node_repo
+    await repo.heartbeat("node-a", capabilities={"download": True, "separate": True})
+
+    off = await c.post("/api/admin/nodes/node-a/download/disable", headers=HEADERS)
+    assert off.status_code == 200 and off.json()["downloadEnabled"] is False
+    node = (await c.get("/api/admin/nodes", headers=HEADERS)).json()["nodes"][0]
+    assert node["downloadEnabled"] is False and node["separationEnabled"] is True
+    assert await repo.available(NodeAssignmentKind.download, online_seconds=45) == []
+    assert [n.id for n in await repo.available(NodeAssignmentKind.separate, online_seconds=45)] == [
+        "node-a"
+    ]
+
+    on = await c.post("/api/admin/nodes/node-a/download/enable", headers=HEADERS)
+    assert on.status_code == 200 and on.json()["downloadEnabled"] is True
+    assert len(await repo.available(NodeAssignmentKind.download, online_seconds=45)) == 1
+    missing = await c.post("/api/admin/nodes/ghost/download/enable", headers=HEADERS)
+    assert missing.status_code == 404
+    assert (await c.post("/api/admin/nodes/node-a/download/disable")).status_code == 404
+
+
+async def test_download_switch_wins_the_race_with_an_assignment(admin_client):
+    c, app = admin_client
+    repo = app.state.node_repo
+    await repo.heartbeat("node-a", capabilities={"download": True})
+    job = await _make_job(app, source_type=SourceType.url, source_ref="https://youtu.be/x1y2z3a4b5c")
+    await app.state.job_repo.claim_next(worker_id="w", lease_seconds=60)
+    assert len(await repo.available(NodeAssignmentKind.download, online_seconds=45)) == 1
+    await repo.set_download_disabled("node-a", True)
+    assert await repo.create_assignment(
+        job.id, worker_id="w", node_id="node-a", kind=NodeAssignmentKind.download, payload={}
+    ) is None
+
+
 async def test_node_listing_reports_the_current_assignment(admin_client):
     c, app = admin_client
     await app.state.node_repo.heartbeat("mac-mini", capabilities={"download": True})

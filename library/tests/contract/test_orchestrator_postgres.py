@@ -484,6 +484,14 @@ class TestSchemaContract:
             assert default == "''::text"
             # 0008_job_dismissal: nullable visibility marker, not a deleted row.
             assert columns["dismissed_at"][0] == "YES"
+            # 0009_node_download_switch
+            switch = await conn.scalar(
+                text(
+                    "SELECT is_nullable FROM information_schema.columns "
+                    "WHERE table_name = 'nodes' AND column_name = 'download_disabled_at'"
+                )
+            )
+            assert switch == "YES"
 
             await conn.execute(
                 text(

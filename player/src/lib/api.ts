@@ -27,6 +27,7 @@ import type {
   AdminDuplicateGroup,
   AdminDuplicateActionResult,
   AdminNode,
+  AdminRunPod,
   AdminSettings,
 } from '@/types/karaoke';
 import { authFetch, setToken } from '@/lib/auth';
@@ -264,9 +265,27 @@ export async function getAdminNodes(signal?: AbortSignal): Promise<{ nodes: Admi
   return adminFetch<{ nodes: AdminNode[] }>('/api/admin/nodes', { signal });
 }
 
-export async function setAdminNodeSeparationEnabled(nodeId: string, enabled: boolean): Promise<void> {
+export async function getAdminRunPod(signal?: AbortSignal): Promise<AdminRunPod> {
+  return adminFetch<AdminRunPod>('/api/admin/runpod', { signal });
+}
+
+export async function putAdminRunPod(workersMax: number): Promise<AdminRunPod> {
+  return adminFetch<AdminRunPod>('/api/admin/runpod', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workersMax }),
+  });
+}
+
+export type NodeWork = 'separation' | 'download';
+
+export async function setAdminNodeWorkEnabled(
+  nodeId: string,
+  work: NodeWork,
+  enabled: boolean
+): Promise<void> {
   await adminFetch(
-    `/api/admin/nodes/${encodeURIComponent(nodeId)}/separation/${enabled ? 'enable' : 'disable'}`,
+    `/api/admin/nodes/${encodeURIComponent(nodeId)}/${work}/${enabled ? 'enable' : 'disable'}`,
     { method: 'POST' }
   );
 }

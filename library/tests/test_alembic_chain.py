@@ -33,10 +33,11 @@ def test_single_linear_chain_with_matching_ids():
     script = _script()
     heads = script.get_heads()
     assert len(heads) == 1, f"migration chain has branched: {heads}"
-    assert heads[0] == "0008_job_dismissal"
+    assert heads[0] == "0009_node_download_switch"
 
     order = list(script.walk_revisions())
     assert [r.revision for r in order] == [
+        "0009_node_download_switch",
         "0008_job_dismissal",
         "0007_runtime_settings",
         "0006_worker_nodes",
@@ -93,6 +94,16 @@ def test_0008_adds_job_dismissal_and_rolls_back():
     assert '"dismissed_at"' in up and '"dismissed_at"' in down
     assert '"separation_disabled_at"' in up and '"separation_disabled_at"' in down
     assert "add_column" in up and "drop_column" in down
+
+
+def test_0009_adds_the_download_switch_and_rolls_back():
+    module = _load("0009_node_download_switch")
+    assert module.revision == "0009_node_download_switch"
+    assert module.down_revision == "0008_job_dismissal"
+    import inspect
+
+    assert '"download_disabled_at"' in inspect.getsource(module.upgrade)
+    assert '"download_disabled_at"' in inspect.getsource(module.downgrade)
 
 
 def test_0007_adds_runtime_settings_and_rolls_back():

@@ -24,8 +24,8 @@
 #     (invariant E5), so — unlike production — no same-origin /cdn proxy is
 #     defined here. Without a staging distribution configured, the site runs
 #     but media will not play.
-#   - SHIZZLE_NODE_TOKENS stays empty in .env: staging can never take the
-#     Mac mini or Dell from production (see .env.staging.example).
+#   - no production node token in .env: staging can never take a machine
+#     from production (see .env.staging.example).
 
 name: shizzle-staging
 
@@ -70,8 +70,11 @@ services:
       SHIZZLE_PASSCODE: ${SHIZZLE_PASSCODE-}
       TOKEN_SIGNING_SECRET: ${TOKEN_SIGNING_SECRET:?set TOKEN_SIGNING_SECRET in .env}
       CLOUDFRONT_PRIVATE_KEY_PATH: /run/secrets/cloudfront_private_key.pem
-      # Caddy injects this proxy secret on the staging listener. The separate
-      # application change enforcing it on /api/admin/* is not in this revision.
+      # The RunPod endpoint is production's: staging shows its worker count
+      # but must not change it.
+      RUNPOD_MANAGE_WORKERS: "false"
+      # Caddy injects this proxy secret on the staging listener; /api/admin/*
+      # answers 404 without it.
       SHIZZLE_ADMIN_PROXY_SECRET: ${SHIZZLE_ADMIN_PROXY_SECRET:-}
     volumes:
       - appdata:/app/data
@@ -99,9 +102,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env with URL-encoded credentials}
       DATA_DIR: /app/data
       # Staging separates for real on RunPod (same endpoint as production is
-      # fine: the dispatch payload names THIS stack's S3 bucket). Nodes are
-      # deliberately absent: SHIZZLE_NODE_TOKENS stays empty so staging never
-      # claims the Mac mini or Dell away from production. URL jobs therefore
+      # fine: the dispatch payload names THIS stack's S3 bucket). A node
+      # serves staging only with its own staging token; without one, URL jobs
       # wait NODE_DOWNLOAD_WAIT_SECONDS and fail NO_NODE_AVAILABLE until a
       # node agent is pointed at staging (docs/AUTOMATION.md).
       SHIZZLE_PIPELINE: ${SHIZZLE_PIPELINE:-cloud}
