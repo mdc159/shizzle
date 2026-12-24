@@ -2,7 +2,10 @@
 
 Worker nodes are the owner's own machines doing the GPU-side work for
 <https://shizzle.systems>: downloading a pasted YouTube link and separating
-stems. RunPod serverless is the fallback for separation. The VPS remains the
+stems. RunPod serverless can separate too. Which machines are online, what
+each one does, and whether RunPod or a node separates are shown and controlled
+on the [administrator page](../README.md#the-administrator-page), not in this
+document. The VPS remains the
 one control plane: it holds the job ledger, verifies every package, derives
 the browser media and publishes. Nodes produce exactly what RunPod produces,
 a [`lossless-stem-v1`](../interfaces/lossless-stem-v1/spec.md) package.
@@ -12,25 +15,15 @@ The agent is `node/` (`shizzle-node`); install and operation are in
 owner's decisions, is archived in
 [worker-nodes-plan-2026-11-05](archive/worker-nodes-plan-2026-11-05.md).
 
-## The nodes
+## What a node is
 
-| Node id | Machine | Runtime | GPU | Kept running by | Logs |
-|---|---|---|---|---|---|
-| `mac-mini` | Mac mini (M4 Pro), tailnet `cbass` | native Python, checkout `~/Projects/shizzle`, `uv run` | Apple `mps` | launchd `com.shizzle.node` | `/tmp/shizzle-node.log` |
-| `dell-9530` | Dell 9530 laptop (Windows 11, RTX 4070 8 GB) | Docker container `shizzle-node` in WSL Ubuntu-24.04, image built on the production worker image | CUDA | container `--restart unless-stopped`; Windows logon task "WSL keepalive (shizzle node, firecrawl)" holds WSL open | `docker logs shizzle-node` |
-
-Both run master's `node/` and `stemsplit/lossless_handler.py`, the same
-separation code RunPod runs. Both advertise `download` and `separate` and
-take one assignment at a time. A node that is asleep or switched off is
-simply offline; jobs route around it.
-
-Measured on 2026-11-05 with a 5:03 track: download and merge took 13.7 s on
-the Mac and 4.7 s on the Dell; separation took 27.7 s on the Mac (`mps`) and
-12.4 s on the Dell (CUDA). The first URL job through production, job
-`94a95b30`, ran end to end in eight minutes with no RunPod involvement:
-download and separation on `mac-mini` took two minutes, upload of the six
-WAVs included, and the VPS's verification, encoding and publication took the
-other six.
+A node runs master's `node/` and, if it separates,
+`stemsplit/lossless_handler.py`: the same separation code RunPod runs. It
+registers itself with its first heartbeat and says what it is able to do
+(`download`, `separate`, or both); a machine without a GPU advertises
+`download` only and is never offered a separation. The administrator page can
+switch either kind of work off for a node. A node takes one assignment at a
+time. A node that is asleep or switched off is simply offline.
 
 ## Rules the orchestrator enforces
 
@@ -39,9 +32,9 @@ other six.
    the job waits, up to 24 hours by default, then fails
    `NO_NODE_AVAILABLE`. RunPod cannot download, so there is no fallback for
    this step.
-2. Separation, for URL and uploaded jobs alike, goes to an online, idle,
-   separation-capable node first. RunPod is used only when no node takes it
-   within two minutes (`prefer`), or never (`only`).
+2. Separation, for URL and uploaded jobs alike, follows the choice made on the
+   administrator page: nodes first with RunPod as the fallback, nodes only,
+   or RunPod only.
 3. Completion is proven in S3 (`source.json`, `handoff.json`) and only
    reported over the API. The orchestrator treats the S3 marker as truth,
    exactly as it does for RunPod (A1, B10).
@@ -64,31 +57,27 @@ flowchart LR
         ORC["Orchestrator<br/>routing policy per stage"]
     end
     subgraph Nodes["Worker nodes (outbound HTTPS only)"]
-        MAC["mac-mini<br/>download + separate (mps)"]
-        DELL["dell-9530<br/>download + separate (cuda)"]
+        NODE["shizzle-node<br/>download, separate, or both"]
     end
     YT["YouTube"]
     subgraph AWS
         S3[("Private S3<br/>sources/, tracks/.../attempts/")]
     end
-    RP["RunPod serverless<br/>(separation fallback)"]
+    RP["RunPod serverless<br/>(separation)"]
     UI --> API
     API <--> DB
     ORC <--> DB
-    MAC -.->|"heartbeat, long-poll, report"| API
-    DELL -.->|"heartbeat, long-poll, report"| API
-    YT -->|"yt-dlp"| MAC
-    YT -->|"yt-dlp"| DELL
-    MAC -->|"source.mp4 + source.json<br/>stems + handoff.json"| S3
-    DELL -->|"same"| S3
-    ORC -.->|"submit / poll / cancel<br/>only when no node"| RP
+    NODE -.->|"heartbeat, long-poll, report"| API
+    YT -->|"yt-dlp"| NODE
+    NODE -->|"source.mp4 + source.json<br/>stems + handoff.json"| S3
+    ORC -.->|"submit / poll / cancel"| RP
     RP --> S3
     ORC <--> S3
 ```
 
 Design choices and why:
 
-- **Nodes pull; the VPS never connects to a node.** Both machines sit behind
+- **Nodes pull; the VPS never connects to a node.** The machines sit behind
   home NAT. Outbound HTTPS to the API needs no Tailscale, no port forwarding,
   and works when a machine wakes up late.
 - **Nodes authenticate with their own tokens, not the shared passcode.** The
@@ -102,11 +91,11 @@ Design choices and why:
 
 ## Data model
 
-Migration `0006_worker_nodes`:
+Migrations `0006_worker_nodes` and later:
 
 ```text
 nodes
-  id                 text pk           ("mac-mini", "dell-9530")
+  id                 text pk           (chosen when the node is added)
   display_name       text
   (no token column: tokens live only in SHIZZLE_NODE_TOKENS on the VPS, E6)
   capabilities       jsonb             {"download": true, "separate": true,
@@ -115,6 +104,8 @@ nodes
   last_seen_at       timestamptz
   busy_assignment_id uuid null
   disabled_at        timestamptz null  (operator kill switch)
+  separation_disabled_at  timestamptz null  (administrator page switch)
+  download_disabled_at    timestamptz null  (administrator page switch)
 
 node_assignments
   id                 uuid pk
@@ -164,14 +155,18 @@ online and busy state for `/dashboard`.
 A node is **online** when `last_seen_at` is younger than
 `NODE_ONLINE_SECONDS` (45) and `disabled_at` is null. It is **available**
 for a kind when it is online, advertises that capability, and
-`busy_assignment_id` is null. Among several available nodes the one least
-recently updated is chosen, ties by name.
+`busy_assignment_id` is null. Separation additionally requires
+`separation_disabled_at` to be null, and a download requires
+`download_disabled_at` to be null. The two switches on the administrator page
+change only those fields and are independent of each other (G5, G11).
+Among several available nodes the one least recently updated is chosen, ties
+by name.
 
 ### downloading stage
 
 ```text
 upload job   -> upload_source() to S3, advance to dispatched
-url job      -> SHIZZLE_NODE_ROUTING = off  -> fail YTDLP_BLOCKED
+url job      -> routing = off  -> fail YTDLP_BLOCKED
                 not a single YouTube video   -> fail YTDLP_BLOCKED (refused at
                                                 submit too)
                 if a download assignment exists for this job:
@@ -193,14 +188,19 @@ url job      -> SHIZZLE_NODE_ROUTING = off  -> fail YTDLP_BLOCKED
 ### dispatched stage
 
 ```text
-if job.executor startswith "node:"  -> poll that node assignment:
+if job.executor startswith "node:"
+   and its CONFIRMED dispatch key == <job hex>:<attempt>
+                                    -> poll that node separation assignment:
      handoff.json present under the attempt prefix -> verifying
+                                                      (the marker, not the report)
      assignment failed or heartbeat stale          -> fail attempt, redispatch
                                                       fresh key (B12)
      otherwise park
+   (a retained node: executor from an earlier URL download is not proof a
+    separation reservation is node-bound; it falls through to fresh routing)
 elif job.executor == "runpod"       -> RunPod branch
 else (no executor yet):
-     SHIZZLE_NODE_ROUTING = off     -> RunPod dispatch, no node lookup
+     routing = off or download_only -> RunPod dispatch, no node lookup
      available separate node that has not already expired/failed this job
                                     -> create assignment with key, reserve and
                                        confirm executor = node:<assignment>, park
@@ -216,10 +216,27 @@ else (no executor yet):
 A node deletes its working files when each assignment ends, so a separation
 always reads the source back from S3, even on the node that downloaded it.
 
+Routing and the RunPod concurrency limit are set on the administrator page
+(stored in the `runtime_settings` table). The orchestrator reads the effective
+value at each decision, so a change applies to the next one without a restart.
+The number of RunPod workers is also set there; that is a property of the
+RunPod endpoint itself (G12).
+
+| Administrator page | Stored value | Meaning |
+|---|---|---|
+| RunPod only | `download_only` | nodes download; separation goes to RunPod at once, with no node wait (G4) |
+| My machines first | `prefer` | a free node separates; RunPod takes over if none does within the wait |
+| My machines only | `only` | never RunPod |
+| No machines | `off` | links are refused; RunPod separates uploads |
+
+The environment variables below are only the values used until something is
+chosen on the page, plus timings that are not on it.
+
 | Setting | Default | Meaning |
 |---|---|---|
-| `SHIZZLE_NODE_ROUTING` | `prefer` | `prefer` (nodes first, RunPod fallback), `only` (never RunPod), `off` (URL jobs fail, RunPod separates) |
-| `SHIZZLE_NODE_TOKENS` | empty | `mac-mini=<token>,dell-9530=<token>`; production sets both |
+| `SHIZZLE_NODE_ROUTING` | `prefer` | starting value until the page sets one |
+| `RUNPOD_MAX_CONCURRENT` | none | starting value for the cap on jobs holding a RunPod reservation or confirmed RunPod job; at or over the cap a fresh dispatch parks without spending an attempt (one `runpod_wait` event per outage) and dispatched work is never disturbed (G3). `0` pauses RunPod dispatch. |
+| `SHIZZLE_NODE_TOKENS` | empty | `<node-id>=<token>,<node-id>=<token>` |
 | `NODE_ONLINE_SECONDS` | 45 | heartbeat age that still counts as online |
 | `NODE_ACK_SECONDS` | 120 | an assignment not acknowledged in this window expires |
 | `NODE_STALL_SECONDS` | 300 | assignment heartbeat age that fails the attempt |
@@ -228,17 +245,15 @@ always reads the source back from S3, even on the node that downloaded it.
 | `NODE_DOWNLOAD_WAIT_SECONDS` | 86400 | how long a URL job waits for any download node |
 | `NODE_POLL_SECONDS` | 10 | park interval while an assignment runs |
 
-Production runs `prefer` with RunPod's `workers_max` unchanged, so RunPod
-spends money only when no node answers within two minutes.
-
 ## Credentials
 
 - **Node token:** one per node, generated on the VPS, stored in the
   production `.env` (`SHIZZLE_NODE_TOKENS`) and in that node's env file.
   Nothing else holds it.
-- **AWS:** one IAM user per node, `shizzle-node-mac-mini` and
-  `shizzle-node-dell-9530`, each with the inline policy `shizzle-node-s3`
-  below and one access key that lives only in that node's env file.
+- **AWS:** one IAM user per node, `shizzle-node-<node-id>`, with the inline
+  policy `shizzle-node-s3` below and one access key that lives only in that
+  node's env file. A download-only node takes the narrower policy in
+  [`node/README.md`](../node/README.md#iam-policy-for-a-node).
 
 ```json
 {
@@ -278,7 +293,7 @@ credentials.
 ## Player and dashboard
 
 - Add Source has a URL field that calls `POST /api/submit-url`. The job card
-  shows the executor and phase: "Fetching source", "Separating on mac-mini",
+  shows the executor and phase: "Fetching source", "Separating on <node>",
   "Separating on RunPod".
 - `/dashboard` has a nodes strip (name, online, device, busy job, last seen)
   and shows each job's executor.
@@ -294,13 +309,6 @@ not the default) and E6 (node tokens are node-scoped) are in
 
 ## Open items
 
-- Evidence: the first live URL run and a run with both agents stopped
-  (proving the RunPod fallback) are not yet recorded under `evidence/`.
-- Mac disk: the Mac mini's data volume is about 99% full (6.5 GiB free on
-  2026-11-05). A job's working files are deleted when it ends, but a long
-  video's source plus six float32 WAVs needs several GiB at its peak.
-- The Dell's GPU is shared with other local containers (ComfyUI, Ollama);
-  running them during a separation can exhaust its 8 GB.
 - Phase 4 ideas from the plan remain unbuilt: per-assignment STS
   credentials, more than one job per node, disk and image-digest reporting in
   the heartbeat, and moving the delivery transform onto nodes.

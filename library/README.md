@@ -28,28 +28,37 @@ local job directory.
 | Source / mode | Current behavior |
 | --- | --- |
 | Upload, `SHIZZLE_PIPELINE=cloud` | `pending → downloading → dispatched → verifying → publishing → ready`, subject to configuration and validation gates. |
-| URL submission (one YouTube video), `cloud` | A worker node downloads it (`downloading`), then the same path as an upload. With no node online it waits up to 24 h, then fails `NO_NODE_AVAILABLE`; with `SHIZZLE_NODE_ROUTING=off` it fails `YTDLP_BLOCKED`. |
+| URL submission (one YouTube video), `cloud` | A worker node downloads it (`downloading`), then the same path as an upload. With no node online it waits up to 24 h, then fails `NO_NODE_AVAILABLE`; with routing `off` it fails `YTDLP_BLOCKED`. |
 | Local reference pipeline | Runs local FFmpeg/Demucs through verification; publication of its `local/` location is refused by invariant C7. It is not an end-to-end library startup path. |
 | Test pipeline | Deterministic fault-injection stages; requires `SHIZZLE_ALLOW_TEST_PIPELINE=1`, produces no playable media, and publication is refused. |
 
+Who separates (a node or RunPod), which nodes may download or separate, and
+the RunPod limits are controlled on the administrator page (`/api/admin`); the
+orchestrator re-reads the effective routing at each decision
+([Worker nodes](../docs/WORKER-NODES.md#routing-policy-in-the-orchestrator)).
+
 Cloud ingestion needs an online worker node or a working RunPod
-configuration with available capacity; separation tries a node first
+configuration with available capacity
 ([Worker nodes](../docs/WORKER-NODES.md)). The presence of implementation and passing unit tests does not
 prove a deployment has those prerequisites.
 
 ## Code map
 
 - `src/shizzle_server/api/` — passcode/device-token authentication, routes,
-  CloudFront signing, manifest rewriting, and the deployment-wide remote relay.
+  CloudFront signing, manifest rewriting, the worker-node API, the
+  fail-closed administrator API (`admin.py`, invariants G1–G10), and the
+  deployment-wide remote relay.
 - `src/shizzle_server/db/` — jobs, append-only events, tracks, generation
-  activation, playback sessions/events, and orchestrator heartbeats.
+  activation, playback sessions/events, orchestrator heartbeats, and runtime
+  settings overrides.
 - `src/shizzle_server/orchestrator/` — leases, stage transitions, retry/park
   behavior, node assignment and routing (`nodes.py`), RunPod
-  polling/reconciliation, and cloud publication integration.
+  polling/reconciliation, cloud publication integration, and runtime-setting
+  resolution (`runtime.py`).
 - `src/shizzle_server/publish/` — lossless intake, drop-box import, delivery policy, media/audio
   audits, immutable S3 promotion, and generation migration tooling.
 - `alembic/` — Postgres schema migrations. The current linear chain ends at
-  `0006_worker_nodes`; production migrations belong to the deploy transaction.
+  `0009_node_download_switch`; production migrations belong to the deploy transaction.
 - `tests/` — isolated unit/media tests and the real-Postgres contract suite.
 
 ## Development setup
@@ -88,6 +97,7 @@ Use the maintained
 | `RUNPOD_API_KEY`, `RUNPOD_ENDPOINT_ID` | Submit/poll/cancel access to a configured lossless worker endpoint with available capacity. |
 | AWS credentials, `AWS_REGION`, `S3_MEDIA_BUCKET` | Source/package access and browser-generation publication in private object storage. |
 | `SHIZZLE_PASSCODE`, `TOKEN_SIGNING_SECRET` | Shared passcode gate and signed device tokens. |
+| `SHIZZLE_ADMIN_PROXY_SECRET` | Tailscale-only proxy secret for `/api/admin` (empty = every admin route 404s, fail closed); `SHIZZLE_ADMIN_OPEN=1` is local-dev/tests only. |
 | `CLOUDFRONT_DOMAIN`, `CLOUDFRONT_KEY_PAIR_ID`, `CLOUDFRONT_PRIVATE_KEY_PATH` | Expiring file-scoped media URLs; the signing key is mounted read-only. |
 
 The API starts without running production migrations. The explicit deploy

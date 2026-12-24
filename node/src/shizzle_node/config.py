@@ -2,12 +2,12 @@
 
 Required:
     SHIZZLE_API_BASE        https://shizzle.systems
-    SHIZZLE_NODE_ID         mac-mini | dell-9530 (must match SHIZZLE_NODE_TOKENS on the VPS)
+    SHIZZLE_NODE_ID         this node's id (must match SHIZZLE_NODE_TOKENS on the VPS)
     SHIZZLE_NODE_TOKEN      the node's bearer token
     AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (scoped IAM user, see node/README.md)
 
 Optional:
-    SHIZZLE_NODE_DISPLAY_NAME   "Mac mini"
+    SHIZZLE_NODE_DISPLAY_NAME   name shown on the administrator page
     SHIZZLE_NODE_DEVICE         auto | mps | cuda | cpu   (default auto)
     SHIZZLE_NODE_CAPABILITIES   download,separate         (default both)
     SHIZZLE_NODE_WORKDIR        where sources and packages are staged
