@@ -29,7 +29,9 @@ ports = json.load(sys.stdin)["services"]["caddy"]["ports"]
 actual = sorted((p.get("host_ip") or "", int(p["published"]), p["target"], p["protocol"])
                 for p in ports)
 ip = sys.argv[1]
-expected = [(ip, 80, 80, "tcp"), (ip, 443, 443, "tcp"), (ip, 443, 443, "udp")]
+# The tailnet-only admin listener may be published on host loopback only.
+expected = sorted([("127.0.0.1", 18081, 18081, "tcp"),
+                   (ip, 80, 80, "tcp"), (ip, 443, 443, "tcp"), (ip, 443, 443, "udp")])
 if actual != expected:
     sys.exit(f"Unexpected Caddy bindings: {actual!r}, expected {expected!r}")
 ' "$expected"

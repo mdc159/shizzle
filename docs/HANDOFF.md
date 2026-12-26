@@ -53,6 +53,10 @@ on runtime changes.
 - [Playback troubleshooting](playback-troubleshooting.md): diagnosis and evidence.
 - [Contributing completed media](contributing-completed-media.md): the S3 drop-box
   for finished `shizzle-browser-v1` packages and its VPS ingest (issue #45).
+- [Staging](../deploy/vps/README.md#staging-stack): a tailnet-only copy of the
+  site on the same VPS (project `shizzle-staging`, loopback-only listeners
+  fronted by `tailscale serve`), deployed per branch or commit by the manual
+  `deploy-staging` workflow — see [Automation §3b–3c](AUTOMATION.md).
 - [Lossless handoff](../interfaces/lossless-stem-v1/spec.md) and
   [browser delivery](../interfaces/shizzle-browser-v1/spec.md): format contracts.
 - [Archive](archive/): planning records kept for their reasoning, not
